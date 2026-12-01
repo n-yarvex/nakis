@@ -30,6 +30,9 @@ type Bond struct {
 	sick   time.Duration
 	assocs sync.Map
 	once   sync.Once
+
+	
+	addrs *AddrTables
 }
 
 func (b *Bond) dead() bool { return b.conn.Context().Err() != nil }
