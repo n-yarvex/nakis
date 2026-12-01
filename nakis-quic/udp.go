@@ -24,12 +24,16 @@ type deliverer interface {
 }
 
 func (b *Bond) datagrams() {
+	var in *AddrDict
+	if b.addrs != nil {
+		in = b.addrs.In
+	}
 	for {
 		p, err := b.conn.ReceiveDatagram(b.conn.Context())
 		if err != nil {
 			return
 		}
-		id, t, data, ok := parseDatagram(p)
+		id, t, data, ok := parseDatagramDict(p, in)
 		if !ok {
 			continue
 		}
@@ -39,8 +43,8 @@ func (b *Bond) datagrams() {
 	}
 }
 
-func sendRecord(st *quic.Stream, wmu *sync.Mutex, t target, data []byte) error {
-	rec, err := appendRecord(nil, t, data)
+func sendRecord(st *quic.Stream, wmu *sync.Mutex, t target, data []byte, d *AddrDict) error {
+	rec, err := appendRecordDict(nil, t, data, d)
 	if err != nil {
 		return err
 	}
@@ -188,7 +192,11 @@ func (a *udpAssoc) up() {
 		}
 		a.peer.Store(from)
 		a.last.Store(time.Now().UnixNano())
-		if err := sendRecord(a.lane.st, &a.wmu, t, data); err != nil {
+		var out *AddrDict
+		if a.lane.b.addrs != nil {
+			out = a.lane.b.addrs.Out
+		}
+		if err := sendRecord(a.lane.st, &a.wmu, t, data, out); err != nil {
 			return
 		}
 	}
@@ -197,8 +205,12 @@ func (a *udpAssoc) up() {
 func (a *udpAssoc) down() {
 	buf := getBuf(recordMax)
 	defer putBuf(buf)
+	var in *AddrDict
+	if a.lane.b.addrs != nil {
+		in = a.lane.b.addrs.In
+	}
 	for {
-		t, data, err := readRecord(a.lane.st, buf)
+		t, data, err := readRecordDict(a.lane.st, buf, in)
 		if err != nil {
 			return
 		}
@@ -224,13 +236,14 @@ func (a *udpAssoc) deliver(t target, data []byte) {
 }
 
 type srvAssoc struct {
-	l    *Lair
-	conn *quic.Conn
-	st   *quic.Stream
-	id   uint16
-	pc   *net.UDPConn
-	wmu  sync.Mutex
-	last atomic.Int64
+	l     *Lair
+	conn  *quic.Conn
+	st    *quic.Stream
+	id    uint16
+	pc    *net.UDPConn
+	wmu   sync.Mutex
+	last  atomic.Int64
+	addrs *AddrTables 
 
 	mu   sync.Mutex
 	sent map[netip.Addr]struct{}
@@ -287,7 +300,11 @@ func (s *srvAssoc) pump() {
 			continue
 		}
 		s.last.Store(time.Now().UnixNano())
-		if err := sendRecord(s.st, &s.wmu, target{host: ip.String(), port: from.Port()}, buf[:n]); err != nil {
+		var out *AddrDict
+		if s.addrs != nil {
+			out = s.addrs.Out
+		}
+		if err := sendRecord(s.st, &s.wmu, target{host: ip.String(), port: from.Port()}, buf[:n], out); err != nil {
 			if s.conn.Context().Err() != nil {
 				return
 			}
@@ -301,8 +318,12 @@ func (s *srvAssoc) run(ctx context.Context) {
 		defer close(downDone)
 		buf := getBuf(recordMax)
 		defer putBuf(buf)
+		var in *AddrDict
+		if s.addrs != nil {
+			in = s.addrs.In
+		}
 		for {
-			t, data, err := readRecord(s.st, buf)
+			t, data, err := readRecordDict(s.st, buf, in)
 			if err != nil {
 				return
 			}
