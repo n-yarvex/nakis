@@ -180,6 +180,7 @@ type connAssocs struct {
 	mu    sync.Mutex
 	m     map[uint16]*srvAssoc
 	next  uint16
+	addrs *AddrTables 
 }
 
 func (c *connAssocs) add(mk func(id uint16) *srvAssoc) *srvAssoc {
@@ -251,15 +252,19 @@ func (l *Lair) serveConn(ctx context.Context, conn *quic.Conn) {
 			rs.CancelRead(abortCode)
 		}
 	}()
-	assocs := &connAssocs{m: map[uint16]*srvAssoc{}}
+	assocs := &connAssocs{m: map[uint16]*srvAssoc{}, addrs: NewAddrTables(addrDictCap)}
 	if l.cfg.UDP {
 		go func() {
+			var in *AddrDict
+			if assocs.addrs != nil {
+				in = assocs.addrs.In
+			}
 			for {
 				p, err := conn.ReceiveDatagram(cctx)
 				if err != nil {
 					return
 				}
-				id, t, data, ok := parseDatagram(p)
+				id, t, data, ok := parseDatagramDict(p, in)
 				if !ok {
 					continue
 				}
@@ -346,7 +351,7 @@ func (l *Lair) pounce(ctx context.Context, conn *quic.Conn, st *quic.Stream, ass
 		return
 	}
 	a := assocs.add(func(id uint16) *srvAssoc {
-		return &srvAssoc{l: l, conn: conn, st: st, id: id, pc: pc, sent: map[netip.Addr]struct{}{}}
+		return &srvAssoc{l: l, conn: conn, st: st, id: id, pc: pc, sent: map[netip.Addr]struct{}{}, addrs: assocs.addrs}
 	})
 	if a == nil {
 		_ = pc.Close()
