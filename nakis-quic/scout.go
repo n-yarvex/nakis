@@ -170,7 +170,7 @@ func (s *scout) dialTo(ctx context.Context, addr string) (*Bond, error) {
 		return nil, err
 	}
 	s.grade(addr, time.Since(start), true)
-	b := &Bond{conn: conn, tr: tr, pc: pc, addr: addr, born: time.Now()}
+	b := &Bond{conn: conn, tr: tr, pc: pc, addr: addr, born: time.Now(), addrs: NewAddrTables(addrDictCap)}
 	if s.probe > 0 {
 		b.sick = max(3*s.probe, 4*time.Second)
 	}
