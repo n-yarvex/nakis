@@ -25,6 +25,15 @@ const (
 	byeCode   quic.ApplicationErrorCode = 0x101
 
 	bufMax = 1 << 20
+
+	
+	atypIPv4   byte = 1
+	atypDomain byte = 3
+	atypIPv6   byte = 4
+	atypIndex  byte = 5 
+
+	
+	addrDictCap = 256
 )
 
 const (
@@ -40,6 +49,7 @@ const (
 var (
 	errMangled = errors.New("nakis-quic: malformed frame")
 	errProto   = errors.New("nakis-quic: protocol error")
+	errBadIdx  = errors.New("nakis-quic: unknown address index")
 )
 
 var tiers [21]sync.Pool
@@ -87,46 +97,147 @@ func (t target) String() string {
 	return fmt.Sprintf("%s:%d", t.host, t.port)
 }
 
+func (t target) key() string {
+	var pb [2]byte
+	binary.BigEndian.PutUint16(pb[:], t.port)
+	return t.host + "\x00" + string(pb[:])
+}
+
+
+type AddrDict struct {
+	mu    sync.Mutex
+	table []target          
+	index map[string]uint16 
+	limit int
+}
+
+func NewAddrDict(limit int) *AddrDict {
+	if limit <= 0 {
+		limit = addrDictCap
+	}
+	return &AddrDict{
+		table: make([]target, 0, limit),
+		index: make(map[string]uint16, limit),
+		limit: limit,
+	}
+}
+
+
+func (d *AddrDict) learn(t target) (idx uint16, ok, fresh bool) {
+	if d == nil {
+		return 0, false, false
+	}
+	k := t.key()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if i, exists := d.index[k]; exists {
+		return i, true, false
+	}
+	if len(d.table) >= d.limit {
+		return 0, false, false
+	}
+	idx = uint16(len(d.table))
+	d.table = append(d.table, t)
+	d.index[k] = idx
+	return idx, true, true
+}
+
+func (d *AddrDict) lookup(idx uint16) (target, bool) {
+	if d == nil {
+		return target{}, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if int(idx) >= len(d.table) {
+		return target{}, false
+	}
+	return d.table[idx], true
+}
+
+
+func (d *AddrDict) Len() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.table)
+}
+
+
+type AddrTables struct {
+	Out *AddrDict 
+	In  *AddrDict 
+}
+
+func NewAddrTables(limit int) *AddrTables {
+	return &AddrTables{
+		Out: NewAddrDict(limit),
+		In:  NewAddrDict(limit),
+	}
+}
+
+
 func (t target) appendTo(b []byte) ([]byte, error) {
 	if ip, err := netip.ParseAddr(t.host); err == nil {
 		ip = ip.Unmap()
 		if ip.Is4() {
 			v := ip.As4()
-			b = append(b, 1)
+			b = append(b, atypIPv4)
 			b = append(b, v[:]...)
 		} else {
 			v := ip.As16()
-			b = append(b, 4)
+			b = append(b, atypIPv6)
 			b = append(b, v[:]...)
 		}
 	} else {
 		if len(t.host) == 0 || len(t.host) > 255 {
 			return nil, errMangled
 		}
-		b = append(b, 3, byte(len(t.host)))
+		b = append(b, atypDomain, byte(len(t.host)))
 		b = append(b, t.host...)
 	}
 	return binary.BigEndian.AppendUint16(b, t.port), nil
 }
 
+
+func (t target) appendToDict(b []byte, out *AddrDict) ([]byte, error) {
+	if out != nil {
+		if idx, ok, fresh := out.learn(t); ok && !fresh {
+			b = append(b, atypIndex)
+			return binary.BigEndian.AppendUint16(b, idx), nil
+		}
+	}
+	
+	return t.appendTo(b)
+}
+
 func readTarget(r io.Reader) (target, error) {
+	return readTargetDict(r, nil)
+}
+
+
+func readTargetDict(r io.Reader, in *AddrDict) (target, error) {
 	var t target
 	var atyp [1]byte
 	if _, err := io.ReadFull(r, atyp[:]); err != nil {
 		return t, err
 	}
 	switch atyp[0] {
-	case 1, 4:
+	case atypIPv4, atypIPv6:
 		raw := make([]byte, 4)
-		if atyp[0] == 4 {
+		if atyp[0] == atypIPv6 {
 			raw = make([]byte, 16)
 		}
 		if _, err := io.ReadFull(r, raw); err != nil {
 			return t, err
 		}
-		ip, _ := netip.AddrFromSlice(raw)
+		ip, ok := netip.AddrFromSlice(raw)
+		if !ok {
+			return t, errMangled
+		}
 		t.host = ip.String()
-	case 3:
+	case atypDomain:
 		var n [1]byte
 		if _, err := io.ReadFull(r, n[:]); err != nil {
 			return t, err
@@ -139,6 +250,18 @@ func readTarget(r io.Reader) (target, error) {
 			return t, err
 		}
 		t.host = string(name)
+	case atypIndex:
+		var id [2]byte
+		if _, err := io.ReadFull(r, id[:]); err != nil {
+			return t, err
+		}
+		idx := binary.BigEndian.Uint16(id[:])
+		var ok bool
+		t, ok = in.lookup(idx)
+		if !ok {
+			return t, errBadIdx
+		}
+		return t, nil
 	default:
 		return t, errMangled
 	}
@@ -147,25 +270,44 @@ func readTarget(r io.Reader) (target, error) {
 		return t, err
 	}
 	t.port = binary.BigEndian.Uint16(pb[:])
+	
+	if in != nil {
+		in.learn(t)
+	}
 	return t, nil
 }
 
 func splitTarget(p []byte) (target, []byte, bool) {
+	return splitTargetDict(p, nil)
+}
+
+func splitTargetDict(p []byte, in *AddrDict) (target, []byte, bool) {
 	var t target
 	if len(p) < 1 {
 		return t, nil, false
 	}
 	var n int
 	switch p[0] {
-	case 1:
+	case atypIPv4:
 		n = 1 + 4
-	case 4:
+	case atypIPv6:
 		n = 1 + 16
-	case 3:
+	case atypDomain:
 		if len(p) < 2 || p[1] == 0 {
 			return t, nil, false
 		}
 		n = 2 + int(p[1])
+	case atypIndex:
+		if len(p) < 3 {
+			return t, nil, false
+		}
+		idx := binary.BigEndian.Uint16(p[1:3])
+		var ok bool
+		t, ok = in.lookup(idx)
+		if !ok {
+			return t, nil, false
+		}
+		return t, p[3:], true
 	default:
 		return t, nil, false
 	}
@@ -173,13 +315,19 @@ func splitTarget(p []byte) (target, []byte, bool) {
 		return t, nil, false
 	}
 	switch p[0] {
-	case 1, 4:
-		ip, _ := netip.AddrFromSlice(p[1:n])
+	case atypIPv4, atypIPv6:
+		ip, ok := netip.AddrFromSlice(p[1:n])
+		if !ok {
+			return t, nil, false
+		}
 		t.host = ip.String()
 	default:
 		t.host = string(p[2:n])
 	}
 	t.port = binary.BigEndian.Uint16(p[n : n+2])
+	if in != nil {
+		in.learn(t)
+	}
 	return t, p[n+2:], true
 }
 
@@ -188,6 +336,8 @@ func helloBytes(cmd byte, t target) ([]byte, error) {
 	if cmd != cmdHug {
 		return b, nil
 	}
+	
+	
 	return t.appendTo(b)
 }
 
@@ -254,8 +404,17 @@ func readReply(r io.Reader, withID bool) (uint16, error) {
 }
 
 func appendDatagram(b []byte, id uint16, t target, data []byte) ([]byte, error) {
+	return appendDatagramDict(b, id, t, data, nil)
+}
+
+func appendDatagramDict(b []byte, id uint16, t target, data []byte, out *AddrDict) ([]byte, error) {
 	b = binary.BigEndian.AppendUint16(b, id)
-	b, err := t.appendTo(b)
+	var err error
+	if out != nil {
+		b, err = t.appendToDict(b, out)
+	} else {
+		b, err = t.appendTo(b)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -263,17 +422,30 @@ func appendDatagram(b []byte, id uint16, t target, data []byte) ([]byte, error) 
 }
 
 func parseDatagram(p []byte) (uint16, target, []byte, bool) {
+	return parseDatagramDict(p, nil)
+}
+
+func parseDatagramDict(p []byte, in *AddrDict) (uint16, target, []byte, bool) {
 	if len(p) < 2 {
 		return 0, target{}, nil, false
 	}
-	t, rest, ok := splitTarget(p[2:])
+	t, rest, ok := splitTargetDict(p[2:], in)
 	return binary.BigEndian.Uint16(p), t, rest, ok
 }
 
 func appendRecord(b []byte, t target, data []byte) ([]byte, error) {
+	return appendRecordDict(b, t, data, nil)
+}
+
+func appendRecordDict(b []byte, t target, data []byte, out *AddrDict) ([]byte, error) {
 	at := len(b)
 	b = append(b, 0, 0)
-	b, err := t.appendTo(b)
+	var err error
+	if out != nil {
+		b, err = t.appendToDict(b, out)
+	} else {
+		b, err = t.appendTo(b)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -287,12 +459,16 @@ func appendRecord(b []byte, t target, data []byte) ([]byte, error) {
 }
 
 func readRecord(r io.Reader, buf []byte) (target, []byte, error) {
+	return readRecordDict(r, buf, nil)
+}
+
+func readRecordDict(r io.Reader, buf []byte, in *AddrDict) (target, []byte, error) {
 	var l [2]byte
 	if _, err := io.ReadFull(r, l[:]); err != nil {
 		return target{}, nil, err
 	}
 	n := int(binary.BigEndian.Uint16(l[:]))
-	if n > len(buf) {
+	if n > len(buf) || n < 0 {
 		return target{}, nil, errMangled
 	}
 	if _, err := io.ReadFull(r, buf[:n]); err != nil {
@@ -301,8 +477,12 @@ func readRecord(r io.Reader, buf []byte) (target, []byte, error) {
 		}
 		return target{}, nil, err
 	}
-	t, rest, ok := splitTarget(buf[:n])
+	t, rest, ok := splitTargetDict(buf[:n], in)
 	if !ok {
+		
+		if len(buf) >= 1 && buf[0] == atypIndex {
+			return t, nil, errBadIdx
+		}
 		return t, nil, errMangled
 	}
 	return t, rest, nil
