@@ -282,8 +282,9 @@ type uotServe struct {
 	last atomic.Int64
 
 	mu    sync.Mutex
-	sent  map[netip.Addr]time.Time
-	names map[string]netip.Addr
+	sent  map[netip.Addr]time.Time 
+	names map[string]netip.Addr    
+	rev   map[netip.Addr]string    
 }
 
 func (l *Lair) uot(ctx context.Context, mc *Tunnel) bool {
@@ -302,7 +303,14 @@ func (l *Lair) uot(ctx context.Context, mc *Tunnel) bool {
 	if sendWithPad(mc, CozyByte) != nil {
 		return false
 	}
-	s := &uotServe{l: l, mc: mc, pc: pc, sent: map[netip.Addr]time.Time{}, names: map[string]netip.Addr{}}
+	s := &uotServe{
+		l:     l,
+		mc:    mc,
+		pc:    pc,
+		sent:  map[netip.Addr]time.Time{},
+		names: map[string]netip.Addr{},
+		rev:   map[netip.Addr]string{},
+	}
 	s.last.Store(time.Now().UnixNano())
 	s.mux = newJitterMux(l.cfg.UDPJitter.D(), func(b []byte) error { return mc.Send(nil, b) })
 	return s.run(ctx)
@@ -400,8 +408,10 @@ func (s *uotServe) resolve(ctx context.Context, host string) (netip.Addr, bool) 
 	s.mu.Lock()
 	if len(s.names) >= udpNameCap {
 		clear(s.names)
+		clear(s.rev)
 	}
 	s.names[host] = pick
+	s.rev[pick] = host 
 	s.mu.Unlock()
 	return pick, true
 }
@@ -422,10 +432,10 @@ func (s *uotServe) forward(ctx context.Context, a udpAddr, data []byte) {
 		s.l.logger.Debug("udp send failed", "err", err)
 		return
 	}
-	s.note(ip)
+	s.note(ip, a.host)
 }
 
-func (s *uotServe) note(ip netip.Addr) {
+func (s *uotServe) note(ip netip.Addr, orig string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, known := s.sent[ip]; !known && len(s.sent) >= udpDestCap {
@@ -437,15 +447,24 @@ func (s *uotServe) note(ip netip.Addr) {
 			}
 		}
 		delete(s.sent, oldest)
+		delete(s.rev, oldest) 
 	}
 	s.sent[ip] = time.Now()
+	if orig != "" {
+		s.rev[ip] = orig 
+	}
 }
 
-func (s *uotServe) allowed(ip netip.Addr) bool {
+func (s *uotServe) lookupReply(ip netip.Addr) (host string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.sent[ip]
-	return ok
+	if _, allowed := s.sent[ip]; !allowed {
+		return "", false
+	}
+	if h, exists := s.rev[ip]; exists && h != "" {
+		return h, true
+	}
+	return ip.String(), true
 }
 
 func (s *uotServe) pump() {
@@ -473,10 +492,13 @@ func (s *uotServe) pump() {
 		}
 		ap := ua.AddrPort()
 		ip := ap.Addr().WithZone("").Unmap()
-		if !s.allowed(ip) {
+
+		host, allowed := s.lookupReply(ip)
+		if !allowed {
 			continue
 		}
-		rec, err = appendRecord(rec[:0], udpAddr{host: ip.String(), port: ap.Port()}, buf[:n])
+
+		rec, err = appendRecord(rec[:0], udpAddr{host: host, port: ap.Port()}, buf[:n])
 		if err != nil {
 			continue
 		}
