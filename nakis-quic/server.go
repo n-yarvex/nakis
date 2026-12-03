@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -20,6 +21,17 @@ const maxAssocs = 96
 
 var errPrivate = errors.New("target is not allowed")
 
+type sess struct {
+	tok    string
+	assocs *connAssocs
+	born   time.Time
+	mu     sync.Mutex
+	ups    int
+	downs  int
+	dconn  []*quic.Conn
+	didx   int
+}
+
 type Lair struct {
 	cfg    ServerConfig
 	logger *slog.Logger
@@ -36,6 +48,9 @@ type Lair struct {
 
 	mu     sync.Mutex
 	active map[*quic.Conn]struct{}
+
+	smu  sync.Mutex
+	sess map[string]*sess
 }
 
 func NewLair(cfg ServerConfig, logger *slog.Logger) (*Lair, error) {
@@ -69,6 +84,7 @@ func NewLair(cfg ServerConfig, logger *slog.Logger) (*Lair, error) {
 		),
 		names:  NewNames(dnsTTL, lookup),
 		active: map[*quic.Conn]struct{}{},
+		sess:   map[string]*sess{},
 	}, nil
 }
 
@@ -180,7 +196,8 @@ type connAssocs struct {
 	mu    sync.Mutex
 	m     map[uint16]*srvAssoc
 	next  uint16
-	addrs *AddrTables 
+	addrs *AddrTables
+	sess  string
 }
 
 func (c *connAssocs) add(mk func(id uint16) *srvAssoc) *srvAssoc {
@@ -252,24 +269,35 @@ func (l *Lair) serveConn(ctx context.Context, conn *quic.Conn) {
 			rs.CancelRead(abortCode)
 		}
 	}()
-	assocs := &connAssocs{m: map[uint16]*srvAssoc{}, addrs: NewAddrTables(addrDictCap)}
+
+	type holder struct {
+		mu     sync.Mutex
+		assocs *connAssocs
+		role   byte
+		key    string
+	}
+	h := &holder{assocs: &connAssocs{m: map[uint16]*srvAssoc{}, addrs: NewAddrTables(addrDictCap)}, role: roleBoth}
+
 	if l.cfg.UDP {
 		go func() {
-			var in *AddrDict
-			if assocs.addrs != nil {
-				in = assocs.addrs.In
-			}
 			for {
 				p, err := conn.ReceiveDatagram(cctx)
 				if err != nil {
 					return
 				}
+				h.mu.Lock()
+				a := h.assocs
+				h.mu.Unlock()
+				var in *AddrDict
+				if a.addrs != nil {
+					in = a.addrs.In
+				}
 				id, t, data, ok := parseDatagramDict(p, in)
 				if !ok {
 					continue
 				}
-				if a := assocs.get(id); a != nil {
-					a.deliver(t, data)
+				if sa := a.get(id); sa != nil {
+					sa.deliver(t, data)
 				}
 			}
 		}()
@@ -289,30 +317,163 @@ func (l *Lair) serveConn(ctx context.Context, conn *quic.Conn) {
 					qHalf{st}.abort()
 				}
 			}()
-			l.handleStream(cctx, conn, st, assocs)
+			h.mu.Lock()
+			cur, role := h.assocs, h.role
+			h.mu.Unlock()
+			if nr, na, key := l.handleStream(cctx, conn, st, cur, role); na != nil {
+				h.mu.Lock()
+				h.assocs = na
+				h.role = nr
+				h.key = key
+				h.mu.Unlock()
+			}
 		}()
 	}
 	cancel()
 	_ = conn.CloseWithError(0, "")
 	streams.Wait()
+	h.mu.Lock()
+	key, role := h.key, h.role
+	h.mu.Unlock()
+	if key != "" {
+		l.dropSess(key, role, conn)
+	}
 }
 
-func (l *Lair) handleStream(ctx context.Context, conn *quic.Conn, st *quic.Stream, assocs *connAssocs) {
+func (l *Lair) handleStream(ctx context.Context, conn *quic.Conn, st *quic.Stream, assocs *connAssocs, curRole byte) (byte, *connAssocs, string) {
 	_ = st.SetReadDeadline(time.Now().Add(l.cfg.HandshakeTimeout.D()))
 	cmd, t, err := readHello(st)
 	_ = st.SetReadDeadline(time.Time{})
 	if err != nil {
 		qHalf{st}.abort()
-		return
+		return curRole, nil, ""
 	}
 	switch cmd {
 	case cmdHug:
+		if curRole == roleDown {
+			_, _ = st.Write(oopsBytes(oopsDenied, "downlink connection"))
+			_ = st.Close()
+			return curRole, nil, ""
+		}
 		l.hug(ctx, st, t)
 	case cmdPounce:
+		if curRole == roleDown {
+			_, _ = st.Write(oopsBytes(oopsDenied, "downlink connection"))
+			_ = st.Close()
+			return curRole, nil, ""
+		}
 		l.pounce(ctx, conn, st, assocs)
 	case cmdWhisker:
 		l.whisker(st, assocs)
+	case cmdRole:
+		var rb [2]byte
+		if _, err := io.ReadFull(st, rb[:]); err != nil {
+			qHalf{st}.abort()
+			return curRole, nil, ""
+		}
+		role := rb[0]
+		n := int(rb[1])
+		var tok []byte
+		if n > 0 {
+			tok = make([]byte, n)
+			if _, err := io.ReadFull(st, tok); err != nil {
+				qHalf{st}.abort()
+				return curRole, nil, ""
+			}
+		}
+		na, key := l.bindSess(role, tok, assocs, conn)
+		_, _ = st.Write(cozyBytes(0, false))
+		_ = st.Close()
+		if na != nil {
+			return role, na, key
+		}
 	}
+	return curRole, nil, ""
+}
+
+func (l *Lair) bindSess(role byte, tok []byte, local *connAssocs, conn *quic.Conn) (*connAssocs, string) {
+	if len(tok) == 0 {
+		return nil, ""
+	}
+	key := hex.EncodeToString(tok)
+	l.smu.Lock()
+	defer l.smu.Unlock()
+	s := l.sess[key]
+	if s == nil {
+		s = &sess{tok: key, assocs: local, born: time.Now()}
+		l.sess[key] = s
+	}
+	s.assocs.sess = key
+	s.mu.Lock()
+	switch role {
+	case roleUp:
+		s.ups++
+	case roleDown:
+		s.downs++
+		if conn != nil {
+			s.dconn = append(s.dconn, conn)
+		}
+	}
+	s.mu.Unlock()
+	return s.assocs, key
+}
+
+func (l *Lair) dropSess(key string, role byte, conn *quic.Conn) {
+	l.smu.Lock()
+	defer l.smu.Unlock()
+	s := l.sess[key]
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if role == roleUp {
+		s.ups--
+	} else if role == roleDown {
+		s.downs--
+		if conn != nil {
+			out := s.dconn[:0]
+			for _, c := range s.dconn {
+				if c != conn {
+					out = append(out, c)
+				}
+			}
+			s.dconn = out
+		}
+	}
+	dead := s.ups <= 0 && s.downs <= 0
+	s.mu.Unlock()
+	if dead {
+		delete(l.sess, key)
+	}
+}
+
+func (l *Lair) sessPickDown(key string) *quic.Conn {
+	if key == "" {
+		return nil
+	}
+	l.smu.Lock()
+	s := l.sess[key]
+	l.smu.Unlock()
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.dconn) == 0 {
+		return nil
+	}
+	alive := s.dconn[:0]
+	for _, c := range s.dconn {
+		if c.Context().Err() == nil {
+			alive = append(alive, c)
+		}
+	}
+	s.dconn = alive
+	if len(s.dconn) == 0 {
+		return nil
+	}
+	s.didx = (s.didx + 1) % len(s.dconn)
+	return s.dconn[s.didx]
 }
 
 func (l *Lair) hug(ctx context.Context, st *quic.Stream, t target) {
@@ -351,7 +512,7 @@ func (l *Lair) pounce(ctx context.Context, conn *quic.Conn, st *quic.Stream, ass
 		return
 	}
 	a := assocs.add(func(id uint16) *srvAssoc {
-		return &srvAssoc{l: l, conn: conn, st: st, id: id, pc: pc, sent: map[netip.Addr]struct{}{}, addrs: assocs.addrs}
+		return &srvAssoc{l: l, conn: conn, st: st, id: id, pc: pc, sent: map[netip.Addr]struct{}{}, addrs: assocs.addrs, sess: assocs.sess}
 	})
 	if a == nil {
 		_ = pc.Close()
