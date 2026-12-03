@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,10 +33,12 @@ type attempt struct {
 }
 
 type Kitten struct {
-	cfg    ClientConfig
-	scout  *scout
-	pool   *purrPool
-	logger *slog.Logger
+	cfg     ClientConfig
+	scout   *scout
+	dlScout *scout
+	pool    *purrPool
+	dlPool  *purrPool
+	logger  *slog.Logger
 
 	hinted  atomic.Bool
 	firstUp atomic.Bool
@@ -70,6 +73,9 @@ type Kitten struct {
 	smu     sync.Mutex
 	active  map[*sessionRef]struct{}
 	closing bool
+
+	sessTok   []byte
+	udpAssocs sync.Map
 }
 
 type sessionRef struct {
@@ -198,6 +204,19 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 	mid := k.tuneMid
 	k.tuneNow.Store(&mid)
 	k.pool = newPurrPool(cfg.PoolHi, cfg.PoolMaxAge.D(), cfg.PoolMaxUses, cfg.Streams)
+	if cfg.Downlink.Separate {
+		hi := cfg.Downlink.PoolHi
+		if hi <= 0 {
+			hi = min(cfg.PoolHi, 8)
+		}
+		k.dlPool = newPurrPool(hi, cfg.PoolMaxAge.D(), cfg.PoolMaxUses, cfg.Streams)
+		tok := make([]byte, 16)
+		if _, err := crand.Read(tok); err != nil {
+			cancel()
+			return nil, problem("C11", "session token: "+err.Error(), "")
+		}
+		k.sessTok = tok
+	}
 	s := &scout{
 		id:     id,
 		tlsCfg: tlsCfg,
@@ -227,10 +246,65 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 		}
 		s.servers = append(s.servers, hostPort{host, port})
 	}
+	s.forceRole = roleUp
+	if !cfg.Downlink.Separate {
+		s.forceRole = roleBoth
+	}
 	k.scout = s
+
+	if cfg.Downlink.Separate {
+		dlSNI := cfg.Downlink.SNI
+		if dlSNI == "" {
+			dlSNI = cfg.SNI
+		}
+		dlPins := cfg.Downlink.TLSPins
+		if len(dlPins) == 0 {
+			dlPins = cfg.TLSPins
+		}
+		dlECH := cfg.Downlink.ECHConfig
+		if dlECH == "" {
+			dlECH = cfg.ECHConfig
+		}
+		if cfg.Downlink.CDN.Mode == "fronting" && cfg.Downlink.CDN.Host != "" && dlSNI == cfg.SNI {
+			dlSNI = cfg.Downlink.CDN.Host
+		}
+		dlTLS, err := clientTLS(dlSNI, dlPins, dlECH, cfg.ALPN)
+		if err != nil {
+			cancel()
+			return nil, problem("C11", "downlink tls: "+err.Error(), "")
+		}
+		ds := &scout{
+			id:        id,
+			tlsCfg:    dlTLS,
+			qcfg:      s.qcfg,
+			handshake: cfg.HandshakeTimeout.D(),
+			probe:     cfg.ProbeInterval.D(),
+			step:      cfg.RaceStagger.D(),
+			dns:       NewNames(dnsTTL, lookup),
+			spare:     k.adopt,
+			book:      map[string]*scoreCard{},
+			forceRole: roleDown,
+		}
+		src := cfg.Downlink.Server
+		if src == "" {
+			src = cfg.Server
+		}
+		for _, item := range strings.Split(src, ",") {
+			host, port, err := net.SplitHostPort(item)
+			if err != nil {
+				cancel()
+				return nil, problem("C11", "downlink.server: "+err.Error(), "")
+			}
+			ds.servers = append(ds.servers, hostPort{host, port})
+		}
+		k.dlScout = ds
+	}
+
 	logger.Info("nakis-quic client is ready",
 		"server", cfg.Server,
 		"pool", fmt.Sprintf("%d-%d", cfg.PoolLo, cfg.PoolHi),
+		"downlink", cfg.Downlink.Separate,
+		"cdn", cfg.Downlink.CDN.Mode,
 		"ech", cfg.ECHConfig != "",
 	)
 	return k, nil
@@ -255,7 +329,23 @@ func (k *Kitten) poke() {
 }
 
 func (k *Kitten) adopt(b *Bond) {
-	if !k.pool.put(b) {
+	b.shared = &k.udpAssocs
+	if b.role == roleDown && len(k.sessTok) == 0 {
+		b.close(byeCode)
+		return
+	}
+	if b.role == roleUp || b.role == roleDown {
+		if !k.bindRole(b) {
+			b.close(byeCode)
+			return
+		}
+	}
+
+	p := k.pool
+	if b.role == roleDown && k.dlPool != nil {
+		p = k.dlPool
+	}
+	if !p.put(b) {
 		b.close(byeCode)
 		return
 	}
@@ -263,6 +353,39 @@ func (k *Kitten) adopt(b *Bond) {
 		<-b.conn.Context().Done()
 		k.poke()
 	}()
+}
+
+func (k *Kitten) bindRole(b *Bond) bool {
+	if b.role == roleBoth || b.role == 0 {
+		return true
+	}
+	tok := k.sessTok
+	if len(tok) == 0 {
+		return false
+	}
+	st, err := b.conn.OpenStream()
+	if err != nil {
+		return false
+	}
+	defer st.Close()
+	b.tok = tok
+	_ = st.SetWriteDeadline(time.Now().Add(k.cfg.HandshakeTimeout.D()))
+	_, err = st.Write(roleBytes(b.role, tok))
+	_ = st.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return false
+	}
+	_ = st.SetReadDeadline(time.Now().Add(k.cfg.HandshakeTimeout.D()))
+	_, err = readReply(st, false)
+	_ = st.SetReadDeadline(time.Time{})
+	return err == nil
+}
+
+func (k *Kitten) currentTok() []byte {
+	if len(k.sessTok) == 0 {
+		return nil
+	}
+	return append([]byte(nil), k.sessTok...)
 }
 
 func approach(cur, target int) int {
@@ -377,6 +500,33 @@ func (k *Kitten) spawn() {
 	}
 	k.noteUp()
 	k.adopt(b)
+	if k.dlScout != nil && k.dlPool != nil && len(k.currentTok()) > 0 {
+		go k.spawnDown()
+	}
+}
+
+func (k *Kitten) spawnDown() {
+	if k.dlScout == nil || k.dlPool == nil {
+		return
+	}
+	if k.dlPool.size() >= k.cfg.Downlink.PoolHi {
+		return
+	}
+	select {
+	case k.sem <- struct{}{}:
+	case <-k.ctx.Done():
+		return
+	}
+	defer func() { <-k.sem }()
+
+	ctx, cancel := context.WithTimeout(k.ctx, k.cfg.DialTimeout.D()+k.cfg.HandshakeTimeout.D())
+	b, err := k.dlScout.dialOne(ctx)
+	cancel()
+	if err != nil {
+		k.logger.Debug("downlink dial failed", "err", err)
+		return
+	}
+	k.adopt(b)
 }
 
 func (k *Kitten) topUp() {
@@ -398,6 +548,16 @@ func (k *Kitten) topUp() {
 	k.mu.Unlock()
 	for i := 0; i < n; i++ {
 		go k.spawn()
+	}
+	if k.dlPool != nil && k.dlScout != nil && len(k.currentTok()) > 0 {
+		need := k.cfg.Downlink.PoolLo
+		if need <= 0 {
+			need = 1
+		}
+		for k.dlPool.size() < need {
+			go k.spawnDown()
+			break
+		}
 	}
 }
 
@@ -485,6 +645,9 @@ func (k *Kitten) Shutdown(timeout time.Duration) {
 		}
 	}
 	k.pool.closeAll()
+	if k.dlPool != nil {
+		k.dlPool.closeAll()
+	}
 }
 
 func (k *Kitten) ensure(ctx context.Context) error {
