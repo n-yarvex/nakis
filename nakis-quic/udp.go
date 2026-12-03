@@ -37,6 +37,12 @@ func (b *Bond) datagrams() {
 		if !ok {
 			continue
 		}
+		if b.shared != nil {
+			if v, ok := b.shared.Load(id); ok {
+				v.(deliverer).deliver(t, data)
+				continue
+			}
+		}
 		if v, ok := b.assocs.Load(id); ok {
 			v.(deliverer).deliver(t, data)
 		}
@@ -124,7 +130,11 @@ func (k *Kitten) handleUDP(ctx context.Context, app net.Conn, ref *sessionRef, r
 	}
 	a.last.Store(time.Now().UnixNano())
 	lane.b.assocs.Store(id, a)
-	defer lane.b.assocs.Delete(id)
+	k.udpAssocs.Store(id, a)
+	defer func() {
+		lane.b.assocs.Delete(id)
+		k.udpAssocs.Delete(id)
+	}()
 	a.run(ctx)
 }
 
@@ -243,7 +253,8 @@ type srvAssoc struct {
 	pc    *net.UDPConn
 	wmu   sync.Mutex
 	last  atomic.Int64
-	addrs *AddrTables 
+	addrs *AddrTables
+	sess  string
 
 	mu   sync.Mutex
 	sent map[netip.Addr]struct{}
@@ -278,6 +289,22 @@ func (s *srvAssoc) deliver(t target, data []byte) {
 	_, _ = s.pc.WriteToUDPAddrPort(data, netip.AddrPortFrom(ip, t.port))
 }
 
+func (s *srvAssoc) reply(t target, data []byte) error {
+	var out *AddrDict
+	if s.addrs != nil {
+		out = s.addrs.Out
+	}
+	if s.sess != "" {
+		if dc := s.l.sessPickDown(s.sess); dc != nil {
+			payload, err := appendDatagramDict(nil, s.id, t, data, nil)
+			if err == nil && dc.SendDatagram(payload) == nil {
+				return nil
+			}
+		}
+	}
+	return sendRecord(s.st, &s.wmu, t, data, out)
+}
+
 func (s *srvAssoc) pump() {
 	buf := getBuf(udpBufSz)
 	defer putBuf(buf)
@@ -300,11 +327,8 @@ func (s *srvAssoc) pump() {
 			continue
 		}
 		s.last.Store(time.Now().UnixNano())
-		var out *AddrDict
-		if s.addrs != nil {
-			out = s.addrs.Out
-		}
-		if err := sendRecord(s.st, &s.wmu, target{host: ip.String(), port: from.Port()}, buf[:n], out); err != nil {
+		t := target{host: ip.String(), port: from.Port()}
+		if err := s.reply(t, buf[:n]); err != nil {
 			if s.conn.Context().Err() != nil {
 				return
 			}
