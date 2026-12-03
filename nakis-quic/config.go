@@ -54,6 +54,25 @@ func problem(code, msg, hint string) *Problem {
 	return &Problem{Code: "NQ-" + code, Msg: msg, Hint: hint}
 }
 
+type CDNOpts struct {
+	Mode    string            `json:"mode"`
+	Host    string            `json:"host"`
+	Path    string            `json:"path"`
+	Headers map[string]string `json:"headers"`
+}
+
+type DownlinkCfg struct {
+	Server    string   `json:"server"`
+	SNI       string   `json:"sni"`
+	TLSPins   []string `json:"tls_pins"`
+	ECHConfig string   `json:"ech_config"`
+	PoolLo    int      `json:"pool_lo"`
+	PoolHi    int      `json:"pool_hi"`
+	RaceCount int      `json:"race_count"`
+	Separate  bool     `json:"separate"`
+	CDN       CDNOpts  `json:"cdn"`
+}
+
 type ClientConfig struct {
 	Listen                  string   `json:"listen"`
 	Server                  string   `json:"server"`
@@ -79,10 +98,12 @@ type ClientConfig struct {
 	UDPIdleTimeout          Span     `json:"udp_idle_timeout"`
 	DNS                     []string `json:"dns"`
 	LogLevel                string   `json:"log_level"`
-	InitialStreamWindow     uint64   `json:"initial_stream_window"`
-	MaxStreamWindow         uint64   `json:"max_stream_window"`
-	InitialConnectionWindow uint64   `json:"initial_connection_window"`
-	MaxConnectionWindow     uint64   `json:"max_connection_window"`
+	InitialStreamWindow     uint64      `json:"initial_stream_window"`
+	MaxStreamWindow         uint64      `json:"max_stream_window"`
+	InitialConnectionWindow uint64      `json:"initial_connection_window"`
+	MaxConnectionWindow     uint64      `json:"max_connection_window"`
+	Downlink                DownlinkCfg `json:"downlink"`
+	SessionTTL              Span        `json:"session_ttl"`
 
 	noWarm bool
 }
@@ -415,6 +436,40 @@ func (c *ClientConfig) Tidy() error {
 	}
 	if c.InitialConnectionWindow > c.MaxConnectionWindow {
 		c.InitialConnectionWindow = c.MaxConnectionWindow
+	}
+
+	if c.Downlink.Server != "" {
+		ds, err := normServers(c.Downlink.Server)
+		if err != nil {
+			return problem("C11", "downlink.server: "+err.Error(), "")
+		}
+		c.Downlink.Server = ds
+	}
+	if c.Downlink.SNI != "" {
+		if c.Downlink.SNI, err = normHost(c.Downlink.SNI); err != nil {
+			return problem("C11", "downlink.sni: "+err.Error(), "")
+		}
+	}
+	if c.Downlink.PoolLo <= 0 {
+		c.Downlink.PoolLo = min(2, c.PoolLo)
+	}
+	if c.Downlink.PoolHi <= 0 {
+		c.Downlink.PoolHi = min(c.PoolHi, max(c.Downlink.PoolLo, 8))
+	}
+	c.Downlink.PoolLo = clamp(c.Downlink.PoolLo, 1, 128)
+	c.Downlink.PoolHi = clamp(c.Downlink.PoolHi, c.Downlink.PoolLo, 512)
+	if c.Downlink.RaceCount <= 0 {
+		c.Downlink.RaceCount = min(c.RaceCount, 4)
+	}
+	c.Downlink.RaceCount = clamp(c.Downlink.RaceCount, 1, 12)
+	switch strings.ToLower(c.Downlink.CDN.Mode) {
+	case "", "none", "fronting", "relay":
+
+	default:
+		return problem("C12", "downlink.cdn.mode must be fronting, relay or empty", "")
+	}
+	if c.SessionTTL <= 0 {
+		c.SessionTTL = Span(30 * time.Minute)
 	}
 	return nil
 }
