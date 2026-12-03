@@ -17,6 +17,7 @@ const (
 	cmdHug       byte = 1
 	cmdPounce    byte = 2
 	cmdWhisker   byte = 3
+	cmdRole      byte = 4
 
 	respCozy byte = 0
 	respOops byte = 2
@@ -26,13 +27,15 @@ const (
 
 	bufMax = 1 << 20
 
-	
+	roleBoth byte = 0
+	roleUp   byte = 1
+	roleDown byte = 2
+
 	atypIPv4   byte = 1
 	atypDomain byte = 3
 	atypIPv6   byte = 4
-	atypIndex  byte = 5 
+	atypIndex  byte = 5
 
-	
 	addrDictCap = 256
 )
 
@@ -353,10 +356,40 @@ func readHello(r io.Reader) (byte, target, error) {
 	case cmdHug:
 		t, err := readTarget(r)
 		return h[1], t, err
-	case cmdPounce, cmdWhisker:
+	case cmdPounce, cmdWhisker, cmdRole:
 		return h[1], target{}, nil
 	}
 	return 0, target{}, errProto
+}
+
+func roleBytes(role byte, tok []byte) []byte {
+	if len(tok) > 64 {
+		tok = tok[:64]
+	}
+	b := []byte{helloVersion, cmdRole, role, byte(len(tok))}
+	return append(b, tok...)
+}
+
+func readRole(r io.Reader) (role byte, tok []byte, err error) {
+	var h [2]byte
+	if _, err = io.ReadFull(r, h[:]); err != nil {
+		return
+	}
+	if h[0] != helloVersion || h[1] != cmdRole {
+		err = errProto
+		return
+	}
+	var rb [2]byte
+	if _, err = io.ReadFull(r, rb[:]); err != nil {
+		return
+	}
+	role = rb[0]
+	n := int(rb[1])
+	if n > 0 {
+		tok = make([]byte, n)
+		_, err = io.ReadFull(r, tok)
+	}
+	return
 }
 
 func oopsBytes(code byte, msg string) []byte {
