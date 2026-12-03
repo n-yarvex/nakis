@@ -31,8 +31,10 @@ type Bond struct {
 	assocs sync.Map
 	once   sync.Once
 
-	
-	addrs *AddrTables
+	addrs  *AddrTables
+	role   byte
+	tok    []byte
+	shared *sync.Map
 }
 
 func (b *Bond) dead() bool { return b.conn.Context().Err() != nil }
