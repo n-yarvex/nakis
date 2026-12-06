@@ -1,30 +1,50 @@
-# nakis
+# Makefile
+NAME      ?= nakis
+SRC_DIR   ?= .
+BIN_DIR   ?= bin
+GO        ?= go
+LDFLAGS   ?= -s -w
+PREFIX    ?= /usr/local
+DESTDIR   ?=
 
-NAME      := nakis
-VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-SRC_DIR   := nakis
-BIN_DIR   := bin
-LDFLAGS   := -s -w -X main.version=$(VERSION)
+ROOT_DIR  := $(abspath .)
 
-.PHONY: build release clean install
+PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
+
+.PHONY: all build release clean install
+
+all: build
 
 build:
-	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build -C \( (SRC_DIR) -trimpath -ldflags ' \)(LDFLAGS)' -o ../\( (BIN_DIR)/ \)(NAME) .
+	@mkdir -p "$(ROOT_DIR)/$(BIN_DIR)"
+	$(GO) build -C "$(SRC_DIR)" \
+		-trimpath \
+		-ldflags "$(LDFLAGS)" \
+		-o "$(ROOT_DIR)/$(BIN_DIR)/$(NAME)" \
+		.
 
 release:
-	@mkdir -p $(BIN_DIR)
-	@for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do \
-		os=\[ {t%/*}; arch= \]{t#*/}; ext=; \
-		[ "\[ os" = windows ] && ext=.exe; \
-		echo "building \]os/\[ arch"; \
-		CGO_ENABLED=0 GOOS= \]os GOARCH=\[ arch go build -C $(SRC_DIR) \
-			-trimpath -ldflags '$(LDFLAGS)' \
-			-o ../\( (BIN_DIR)/ \)(NAME)- \]os-\[ arch \]ext . || exit 1; \
+	@mkdir -p "$(ROOT_DIR)/$(BIN_DIR)"
+	@set -e; \
+	for platform in $(PLATFORMS); do \
+		os=$${platform%/*}; \
+		arch=$${platform#*/}; \
+		out="$(ROOT_DIR)/$(BIN_DIR)/$(NAME)-$$os-$$arch"; \
+		if [ "$$os" = "windows" ]; then \
+			out="$$out.exe"; \
+		fi; \
+		echo "Building $$out"; \
+		GOOS=$$os GOARCH=$$arch $(GO) build -C "$(SRC_DIR)" \
+			-trimpath \
+			-ldflags "$(LDFLAGS)" \
+			-o "$$out" \
+			.; \
 	done
 
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf "$(ROOT_DIR)/$(BIN_DIR)"
 
 install: build
-	install -m 0755 \( (BIN_DIR)/ \)(NAME) /usr/local/bin/$(NAME)
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 "$(ROOT_DIR)/$(BIN_DIR)/$(NAME)" \
+		"$(DESTDIR)$(PREFIX)/bin/$(NAME)"
