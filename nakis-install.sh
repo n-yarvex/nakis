@@ -53,19 +53,19 @@ GO_VER="${NAKIS_GO_VERSION:-1.24.7}"
 SELF="${BASH_SOURCE[0]:-$0}"
 
 if [ -t 1 ]; then
-  C_R=\( '\033[31m'; C_G= \)'\033[32m'; C_Y=\( '\033[33m'; C_B= \)'\033[36m'; C_D=\( '\033[2m'; C_0= \)'\033[0m'
+  C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_B=$'\033[36m'; C_D=$'\033[2m'; C_0=$'\033[0m'
 else
   C_R=; C_G=; C_Y=; C_B=; C_D=; C_0=
 fi
-say()  { printf '%s\n' "\( {C_B}• \){C_0} $*"; }
-ok()   { printf '%s\n' "\( {C_G}✓ \){C_0} $*"; }
-warn() { printf '%s\n' "\( {C_Y}! \){C_0} $*" >&2; }
-die()  { printf '%s\n' "${C_R}✗ \( * \){C_0}" >&2; exit 1; }
+say()  { printf '%s\n' "${C_B}•${C_0} $*"; }
+ok()   { printf '%s\n' "${C_G}✓${C_0} $*"; }
+warn() { printf '%s\n' "${C_Y}!${C_0} $*" >&2; }
+die()  { printf '%s\n' "${C_R}✗ $*${C_0}" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 环境 ----
 
 IS_TERMUX=0
-if [ -n "\( {TERMUX_VERSION:-}" ] || [[ " \){PREFIX:-}" == *com.termux* ]]; then IS_TERMUX=1; fi
+if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *com.termux* ]]; then IS_TERMUX=1; fi
 UID_NOW=$(id -u)
 
 if [ -n "${NAKIS_HOME:-}" ]; then
@@ -101,28 +101,27 @@ use_systemd() {
 
 # ---------------------------------------------------------------- 校验 ----
 
-# validate 类型 值 —— 返回 0 表示合法
 validate() {
   local kind=$1 v=$2
   case "$kind" in
-    port)   [[ "\( v" =\~ ^[0-9]+ \) ]] && [ "$v" -ge 1 ] && [ "$v" -le 65535 ] ;;
-    uuid)   local u=${v//-/}; [[ "\( u" =\~ ^[0-9a-fA-F]{32} \) ]] ;;
+    port)   [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 65535 ] ;;
+    uuid)   local u=${v//-/}; [[ "$u" =~ ^[0-9a-fA-F]{32}$ ]] ;;
     bool)   [ "$v" = true ] || [ "$v" = false ] ;;
     bit)    [ "$v" = 0 ] || [ "$v" = 1 ] ;;
     int:*)  local lo hi; IFS=: read -r _ lo hi <<<"$kind"
-            [[ "\( v" =\~ ^[0-9]+ \) ]] && [ "${#v}" -le 12 ] && [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ] ;;
-    dur)    [[ "\( v" =\~ ^[0-9]+(\.[0-9]+)?(ms|s|m|h) \) ]] ;;
+            [[ "$v" =~ ^[0-9]+$ ]] && [ "${#v}" -le 12 ] && [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ] ;;
+    dur)    [[ "$v" =~ ^[0-9]+(\.[0-9]+)?(ms|s|m|h)$ ]] ;;
     level)  [ "$v" = debug ] || [ "$v" = info ] || [ "$v" = warn ] || [ "$v" = error ] ;;
-    cc)     [[ "\( v" =\~ ^[a-z0-9_-]{1,15} \) ]] ;;
-    host)   [[ "\( v" =\~ ^[A-Za-z0-9._:-]+ \) ]] && [[ "$v" != *..* ]] ;;
+    cc)     [[ "$v" =~ ^[a-z0-9_-]{1,15}$ ]] ;;
+    host)   [[ "$v" =~ ^[A-Za-z0-9._:-]+$ ]] && [[ "$v" != *..* ]] ;;
     hosts)  local h; [ -n "$v" ] || return 1
             while IFS= read -r h; do validate host "$h" || return 1; done < <(tr ',' '\n' <<<"$v") ;;
     dns)    local d; while IFS= read -r d; do
               [ -n "$d" ] || return 1
-              [[ "\( d" =\~ ^[0-9A-Fa-f:.]+ \) ]] || [[ "\( d" =\~ ^\[[0-9A-Fa-f:.]+\]:[0-9]+ \) ]] || [[ "\( d" =\~ ^[0-9.]+:[0-9]+ \) ]] || return 1
+              [[ "$d" =~ ^[0-9A-Fa-f:.]+$ ]] || [[ "$d" =~ ^\[[0-9A-Fa-f:.]+\]:[0-9]+$ ]] || [[ "$d" =~ ^[0-9.]+:[0-9]+$ ]] || return 1
             done < <(tr ',' '\n' <<<"$v") ;;
-    bind)   [[ "\( v" =\~ ^[0-9A-Fa-f:.]+ \) ]] ;;
-    name)   [ "${#v}" -le 60 ] && [[ "$v" != *[\"\\\&\#\?%\$\`]* ]] && [[ "\( v" =\~ ^[^[:cntrl:]]+ \) ]] ;;
+    bind)   [[ "$v" =~ ^[0-9A-Fa-f:.]+$ ]] ;;
+    name)   [ "${#v}" -le 60 ] && [[ "$v" != *[\"\\\&\#\?%\$\`]* ]] && [[ "$v" =~ ^[^[:cntrl:]]+$ ]] ;;
     tls)    [ "$v" = self ] || [ "$v" = own ] || [ "$v" = plain ] ;;
     file)   [ -f "$v" ] && [ -r "$v" ] ;;
     *)      return 1 ;;
@@ -163,7 +162,7 @@ load_settings() {
   [ -f "$SETTINGS" ] || return 0
   local k v
   while IFS='=' read -r k v; do
-    [[ "\( k" =\~ ^[A-Z_]+ \) ]] || continue
+    [[ "$k" =~ ^[A-Z_]+$ ]] || continue
     case " ${KEYS[*]} " in *" $k "*) ;; *) continue ;; esac
     printf -v "$k" '%s' "$v"
   done <"$SETTINGS"
@@ -174,13 +173,13 @@ save_settings() {
   mk_conf_dir
   {
     echo "# nakisctl 的设置存档，请用 nakisctl config 修改"
-    for k in "${KEYS[@]}"; do printf '%s=%s\n' "\( k" " \){!k}"; done
+    for k in "${KEYS[@]}"; do printf '%s=%s\n' "$k" "${!k}"; done
   } | write_file "$SETTINGS" 600
 }
 
-write_file() { # 路径 模式 （内容走 stdin）
+write_file() {
   local path=$1 mode=$2 tmp
-  tmp="$path.tmp.\[ "
+  tmp="$path.tmp.$$"
   cat >"$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$path" || { rm -f "$tmp"; die "写入失败：$path"; }
 }
 
@@ -196,14 +195,12 @@ interactive() { [ "${NAKIS_YES:-}" != 1 ] && have_tty; }
 
 ADVANCED=${NAKIS_ADVANCED:-0}
 
-# prompt 键 说明 [opt] [adv]
-#   opt：允许留空（输入 - 表示清空）； adv：属于高级参数，只在进入高级模式时才问
 prompt() {
-  local key=$1 text=$2 opt=\( {3:-} adv= \){4:-} kind env val cur shown
-  kind=$(kind_of "$key"); env="NAKIS_\( key"; cur= \){!key}
+  local key=$1 text=$2 opt=${3:-} adv=${4:-} kind env val cur shown
+  kind=$(kind_of "$key"); env="NAKIS_$key"; cur=${!key}
   if [ -n "${!env+x}" ]; then
     val=${!env}
-    case "\( kind" in hosts|dns) val= \){val// /} ;; esac
+    case "$kind" in hosts|dns) val=${val// /} ;; esac
     if [ -z "$val" ] && [ "$opt" = opt ]; then printf -v "$key" '%s' ""; return 0; fi
     validate "$kind" "$val" || die "环境变量 $env 不合法：$val"
     printf -v "$key" '%s' "$val"; return 0
@@ -212,11 +209,11 @@ prompt() {
   if [ "$adv" = adv ] && [ "$ADVANCED" != 1 ]; then return 0; fi
   while :; do
     shown=$cur; [ -z "$shown" ] && shown="空"
-    read -r -p "  \( text [ \){shown}]: " val </dev/tty || die "读取输入失败"
-    val=\( {val#" \){val%%[![:space:]]*}"}; val=\( {val%" \){val##*[![:space:]]}"}
+    read -r -p "  $text [${shown}]: " val </dev/tty || die "读取输入失败"
+    val=${val#"${val%%[![:space:]]*}"}; val=${val%"${val##*[![:space:]]}"}
     if [ -z "$val" ]; then val=$cur; fi
     if [ "$val" = - ]; then val=; fi
-    case "\( kind" in hosts|dns) val= \){val// /} ;; esac
+    case "$kind" in hosts|dns) val=${val// /} ;; esac
     if [ -z "$val" ]; then
       if [ "$opt" = opt ]; then printf -v "$key" '%s' ""; return 0; fi
       warn "这一项不能为空"; continue
@@ -226,12 +223,11 @@ prompt() {
   done
 }
 
-# choose 键 说明 选项1 选项2 …   （选项是值本身）
 choose() {
   local key=$1 text=$2; shift 2
-  local env="NAKIS_\( key" val i n= \)#
+  local env="NAKIS_$key" val i n=$#
   if [ -n "${!env+x}" ]; then
-    val=\( {!env}; validate " \)(kind_of "$key")" "$val" || die "环境变量 $env 不合法：$val"
+    val=${!env}; validate "$(kind_of "$key")" "$val" || die "环境变量 $env 不合法：$val"
     printf -v "$key" '%s' "$val"; return 0
   fi
   interactive || return 0
@@ -241,18 +237,18 @@ choose() {
   while :; do
     read -r -p "  请选择 [当前：${!key}]: " val </dev/tty || die "读取输入失败"
     [ -z "$val" ] && return 0
-    if [[ "\( val" =\~ ^[0-9]+ \) ]] && [ "$val" -ge 1 ] && [ "$val" -le "$n" ]; then
-      val=\( (sed 's/ .*//' <<<" \){opts[$((val - 1))]}")
+    if [[ "$val" =~ ^[0-9]+$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$n" ]; then
+      val=$(sed 's/ .*//' <<<"${opts[$((val - 1))]}")
     fi
     validate "$(kind_of "$key")" "$val" && { printf -v "$key" '%s' "$val"; return 0; }
     warn "请输入编号"
   done
 }
 
-yesno() { # 提示 默认(y/n)
+yesno() {
   local prompt=$1 def=${2:-y} val
   interactive || { [ "$def" = y ]; return; }
-  read -r -p "\( prompt [ \)([ "$def" = y ] && echo Y/n || echo y/N)]: " val </dev/tty || return 1
+  read -r -p "$prompt [$([ "$def" = y ] && echo Y/n || echo y/N)]: " val </dev/tty || return 1
   val=${val:-$def}
   case "$val" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
@@ -277,7 +273,7 @@ probe_hosts() {
   case "${BIND:-}" in
     ""|0.0.0.0) echo 127.0.0.1 ;;
     ::|"[::]") echo ::1; echo 127.0.0.1 ;;
-    *) h=\( {BIND#\[}; echo " \){h%\]}" ;;
+    *) h=${BIND#\[}; echo "${h%\]}" ;;
   esac
 }
 
@@ -293,7 +289,7 @@ listening() {
 
 pkg_install() {
   if [ "$IS_TERMUX" = 1 ]; then
-    pkg install -y "\( @" || { pkg update -y >/dev/null 2>&1; pkg install -y " \)@"; }
+    pkg install -y "$@" || { pkg update -y >/dev/null 2>&1; pkg install -y "$@"; }
     return
   fi
   if [ "$UID_NOW" != 0 ]; then
@@ -301,12 +297,12 @@ pkg_install() {
   else SUDO=; fi
   if command -v apt-get >/dev/null 2>&1; then
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1
-    \( SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y " \)@"
-  elif command -v dnf >/dev/null 2>&1; then \( SUDO dnf install -y " \)@"
-  elif command -v yum >/dev/null 2>&1; then \( SUDO yum install -y " \)@"
-  elif command -v apk >/dev/null 2>&1; then \( SUDO apk add --no-cache " \)@"
-  elif command -v pacman >/dev/null 2>&1; then \( SUDO pacman -Sy --noconfirm " \)@"
-  elif command -v zypper >/dev/null 2>&1; then \( SUDO zypper --non-interactive install " \)@"
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+  elif command -v dnf >/dev/null 2>&1; then $SUDO dnf install -y "$@"
+  elif command -v yum >/dev/null 2>&1; then $SUDO yum install -y "$@"
+  elif command -v apk >/dev/null 2>&1; then $SUDO apk add --no-cache "$@"
+  elif command -v pacman >/dev/null 2>&1; then $SUDO pacman -Sy --noconfirm "$@"
+  elif command -v zypper >/dev/null 2>&1; then $SUDO zypper --non-interactive install "$@"
   else die "不认识这个系统的包管理器，请手动安装：$*"
   fi
 }
@@ -317,7 +313,7 @@ ensure_tools() {
   for c in git curl tar; do command -v "$c" >/dev/null 2>&1 || need+=("$c"); done
   if [ ${#need[@]} -gt 0 ]; then
     say "安装依赖：${need[*]}"
-    if [ "\( IS_TERMUX" = 1 ]; then pkg_install " \){need[@]}"; else pkg_install "${need[@]}" ca-certificates gzip; fi || die "依赖安装失败"
+    if [ "$IS_TERMUX" = 1 ]; then pkg_install "${need[@]}"; else pkg_install "${need[@]}" ca-certificates gzip; fi || die "依赖安装失败"
     for c in git curl tar; do command -v "$c" >/dev/null 2>&1 || die "$c 仍然不可用"; done
   fi
 }
@@ -330,16 +326,16 @@ go_new_enough() {
   command -v go >/dev/null 2>&1 || return 1
   local v ma mi rest
   v=$(go env GOVERSION 2>/dev/null) || return 1
-  v=\( {v#go}; v= \){v%% *}
-  ma=\( {v%%.*}; rest= \){v#*.}; mi=\( {rest%%.*}; mi= \){mi%%[!0-9]*}
-  [[ "\( ma" =\~ ^[0-9]+ \) ]] && [[ "\( mi" =\~ ^[0-9]+ \) ]] || return 1
+  v=${v#go}; v=${v%% *}
+  ma=${v%%.*}; rest=${v#*.}; mi=${rest%%.*}; mi=${mi%%[!0-9]*}
+  [[ "$ma" =~ ^[0-9]+$ ]] && [[ "$mi" =~ ^[0-9]+$ ]] || return 1
   [ "$ma" -gt 1 ] || { [ "$ma" -eq 1 ] && [ "$mi" -ge 24 ]; }
 }
 
 install_go_tarball() {
-  [ -n "\( GOARCH" ] || die "不支持的 CPU 架构： \)(uname -m)，请自行安装 Go ≥ 1.24 后重试"
+  [ -n "$GOARCH" ] || die "不支持的 CPU 架构：$(uname -m)，请自行安装 Go ≥ 1.24 后重试"
   [ "$(uname -s)" = Linux ] || die "自动安装 Go 只支持 Linux，请自行安装 Go ≥ 1.24 后重试"
-  local file="go\( {GO_VER}.linux- \){GOARCH}.tar.gz" tmp base got=0 want sum
+  local file="go${GO_VER}.linux-${GOARCH}.tar.gz" tmp base got=0 want sum
   tmp=$(mktemp -d) || die "无法创建临时目录"
   for base in "https://go.dev/dl" "https://golang.google.cn/dl" "https://mirrors.aliyun.com/golang"; do
     say "下载 Go：$base/$file"
@@ -348,7 +344,7 @@ install_go_tarball() {
   done
   [ "$got" = 1 ] || { rm -rf "$tmp"; die "Go 下载失败，请检查网络，或自行安装 Go ≥ 1.24 后重试"; }
   want=$(curl -fsSL --connect-timeout 10 "https://go.dev/dl/$file.sha256" 2>/dev/null | tr -d '[:space:]' | cut -c1-64)
-  if [[ "\( want" =\~ ^[0-9a-f]{64} \) ]]; then
+  if [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$tmp/$file" | cut -d' ' -f1)
     elif command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 "$tmp/$file" | cut -d' ' -f1)
     else sum=; fi
@@ -357,7 +353,7 @@ install_go_tarball() {
   else
     warn "没能取到官方校验值，跳过 sha256 校验（压缩包完整性已检查）"
   fi
-  mkdir -p "$(dirname "$GO_ROOT")" && rm -rf "\( GO_ROOT" && tar -C " \)(dirname "$GO_ROOT")" -xzf "$tmp/$file" || { rm -rf "$tmp"; die "解压 Go 失败"; }
+  mkdir -p "$(dirname "$GO_ROOT")" && rm -rf "$GO_ROOT" && tar -C "$(dirname "$GO_ROOT")" -xzf "$tmp/$file" || { rm -rf "$tmp"; die "解压 Go 失败"; }
   rm -rf "$tmp"
   export PATH="$GO_ROOT/bin:$PATH"
 }
@@ -384,7 +380,7 @@ ensure_go() {
 
 fetch_source() {
   local url=$REPO_URL
-  if [ -n "\( {NAKIS_GH_PROXY:-}" ]; then url=" \){NAKIS_GH_PROXY%/}/$REPO_URL"; fi
+  if [ -n "${NAKIS_GH_PROXY:-}" ]; then url="${NAKIS_GH_PROXY%/}/$REPO_URL"; fi
   export GIT_TERMINAL_PROMPT=0
   mkdir -p "$(dirname "$SRC")" "$STATE" || die "无法创建 $(dirname "$SRC")"
   if [ -d "$SRC/.git" ]; then
@@ -405,12 +401,12 @@ fetch_source() {
 }
 
 build_binary() {
-  # 适配源码移动到 nakis/ 子目录后的结构
+  # 源码在 nakis/ 子目录
   local src_dir="$SRC/nakis"
   [ -f "$src_dir/go.mod" ] || die "源码目录里没有 go.mod，仓库结构不对：$src_dir"
   local ver tmpbin
   ver=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo dev)
-  tmpbin="$STATE/nakis.build. \]"
+  tmpbin="$STATE/nakis.build.$$"
   say "编译中（第一次可能要一两分钟）…"
   if ! ( cd "$src_dir" && GOTOOLCHAIN=$TOOLCHAIN CGO_ENABLED=0 GOFLAGS=-buildvcs=false go build -trimpath -ldflags "-s -w -X main.version=$ver" -o "$tmpbin" . ); then
     rm -f "$tmpbin"
@@ -425,13 +421,13 @@ build_binary() {
 install_self() {
   local from= fresh=${1:-}
   if [ "$fresh" = fresh ]; then
-    if [ -f "$SRC/tool/nakis-install.sh" ]; then from=$SRC/tool/nakis-install.sh
-    elif [ -f "$SRC/nakis-install.sh" ]; then from=$SRC/nakis-install.sh; fi
+    if [ -f "$SRC/nakis-install.sh" ]; then from=$SRC/nakis-install.sh
+    elif [ -f "$SRC/tool/nakis-install.sh" ]; then from=$SRC/tool/nakis-install.sh; fi
   fi
   if [ -z "$from" ]; then
-    if [ -f "\( SELF" ] && [ " \)(basename "$SELF")" != bash ]; then from=$SELF
-    elif [ -f "$SRC/tool/nakis-install.sh" ]; then from=$SRC/tool/nakis-install.sh
-    elif [ -f "$SRC/nakis-install.sh" ]; then from=$SRC/nakis-install.sh; fi
+    if [ -f "$SELF" ] && [ "$(basename "$SELF")" != bash ]; then from=$SELF
+    elif [ -f "$SRC/nakis-install.sh" ]; then from=$SRC/nakis-install.sh
+    elif [ -f "$SRC/tool/nakis-install.sh" ]; then from=$SRC/tool/nakis-install.sh; fi
   fi
   [ -n "$from" ] || return 0
   [ "$from" -ef "$CTL" ] && return 0
@@ -452,7 +448,7 @@ new_uuid() {
   if [ -r /proc/sys/kernel/random/uuid ]; then u=$(cat /proc/sys/kernel/random/uuid 2>/dev/null); fi
   if ! validate uuid "$u"; then
     local h; h=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
-    u="\( {h:0:8}- \){h:8:4}-\( {h:12:4}- \){h:16:4}-${h:20:12}"
+    u="${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}"
   fi
   validate uuid "$u" || die "生成 uuid 失败"
   printf '%s' "$u"
@@ -462,7 +458,7 @@ detect_ip() {
   local u ip
   for u in https://api.ipify.org https://ipv4.icanhazip.com https://ifconfig.me/ip; do
     ip=$(curl -fsS4 -m 5 "$u" 2>/dev/null | tr -d '[:space:]')
-    if [[ "\( ip" =\~ ^([0-9]{1,3}\.){3}[0-9]{1,3} \) ]]; then printf '%s' "$ip"; return; fi
+    if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then printf '%s' "$ip"; return; fi
   done
 }
 
@@ -527,7 +523,7 @@ render_server_json() {
     else
       echo "  \"tls\": true,"
       echo "  \"tls_cert\": \"$CONF/cert.pem\","
-      echo "  \"tls_key\": \"\( CONF/key.pem\" \)([ "$ECH" = 1 ] && echo ,)"
+      echo "  \"tls_key\": \"$CONF/key.pem\"$([ "$ECH" = 1 ] && echo ,)"
       if [ "$ECH" = 1 ]; then echo "  \"ech_keys\": $ech_json"; fi
     fi
     echo "}"
@@ -536,15 +532,15 @@ render_server_json() {
 
 # ---------------------------------------------------------------- 链接 ----
 
-link_for_host() { # 地址
+link_for_host() {
   local h=$1 sni=$SNI name=$NODE_NAME args=()
   local pubport=${PUBLIC_PORT:-$PORT}
-  [ -n "$sni" ] || { [[ "\( h" =\~ ^[0-9.]+ \) ]] || [[ "$h" == *:* ]] || sni=$h; }
+  [ -n "$sni" ] || { [[ "$h" =~ ^[0-9.]+$ ]] || [[ "$h" == *:* ]] || sni=$h; }
   if [ -z "$sni" ] && [ "$ECH" = 1 ]; then sni=$ECH_PUBLIC; fi
   [ -n "$sni" ] && args+=(-sni "$sni")
   [ "$TLS_MODE" = own ] && args+=(-nopin)
-  if [ "\( (wc -w <<<" \){HOSTS//,/ }")" -gt 1 ]; then name="$NODE_NAME $h"; fi
-  "$BIN" link -s "$CONF/server.json" -host "$h" -port "$pubport" \( {args[@]+" \){args[@]}"} -name "$name"
+  if [ "$(wc -w <<<"${HOSTS//,/ }")" -gt 1 ]; then name="$NODE_NAME $h"; fi
+  "$BIN" link -s "$CONF/server.json" -host "$h" -port "$pubport" ${args[@]+"${args[@]}"} -name "$name"
 }
 
 build_links() {
@@ -565,21 +561,21 @@ show_links() {
   load_settings
   build_links
   echo
-  echo "\( {C_B}分享链接 \){C_0}（复制到客户端「从剪贴板导入」即可）："
+  echo "${C_B}分享链接${C_0}（复制到客户端「从剪贴板导入」即可）："
   echo
   cat "$CONF/links.txt"
   echo
-  echo "\( {C_B}订阅文本 \){C_0}（base64，多个节点；放到任意静态网址，客户端订阅它）："
+  echo "${C_B}订阅文本${C_0}（base64，多个节点；放到任意静态网址，客户端订阅它）："
   echo
   cat "$CONF/sub.txt"; echo
   echo
-  echo "${C_D}文件：$CONF/links.txt（明文链接）、\( CONF/sub.txt（订阅文本） \){C_0}"
+  echo "${C_D}文件：$CONF/links.txt（明文链接）、$CONF/sub.txt（订阅文本）${C_0}"
   echo
 }
 
 # ---------------------------------------------------------------- 向导 ----
 
-check_cc() { # 查看系统支持的拥塞控制
+check_cc() {
   local avail=
   [ -r /proc/sys/net/ipv4/tcp_available_congestion_control ] && avail=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control)
   printf '%s' "$avail"
@@ -595,7 +591,7 @@ tune_congestion() {
     avail=$(check_cc)
   fi
   if [[ " $avail " != *" $CONGESTION "* ]]; then
-    warn "系统当前不提供 \( CONGESTION（可用： \){avail:-未知}），服务会回退到系统默认"
+    warn "系统当前不提供 $CONGESTION（可用：${avail:-未知}），服务会回退到系统默认"
     return 0
   fi
   if [ "$LAYOUT" = system ] && [ -r /proc/sys/net/ipv4/tcp_allowed_congestion_control ]; then
@@ -610,14 +606,12 @@ tune_congestion() {
 # ---------------------------------------------------------------- 系统调优（2G Swap + BBR）----
 
 tune_system() {
-  # 仅在 system 布局且 root 时执行
   [ "$LAYOUT" = system ] || { warn "系统调优仅支持 root 系统布局，已跳过"; return 0; }
   [ "$UID_NOW" = 0 ] || { warn "系统调优需要 root 权限，已跳过"; return 0; }
   [ "$(uname -s)" = Linux ] || { warn "系统调优仅支持 Linux，已跳过"; return 0; }
 
-  # ---- 1. 2G Swap ----
   local SWAP_FILE=/swap
-  if [ ! -f "\( SWAP_FILE" ] && ! swapon --show 2>/dev/null | grep -q "^ \){SWAP_FILE} "; then
+  if [ ! -f "$SWAP_FILE" ] && ! swapon --show 2>/dev/null | grep -q "^${SWAP_FILE} "; then
     say "正在创建 2G Swap ..."
     swapoff -a 2>/dev/null || true
     if ! fallocate -l 2G "$SWAP_FILE" 2>/dev/null; then
@@ -639,10 +633,7 @@ tune_system() {
     ok "已写入 /etc/fstab"
   fi
 
-  # ---- 2. BBR + 内核参数 ----
   say "写入 BBR 与网络调优参数 ..."
-
-  # 优先使用 sysctl.d  drop-in，避免完全覆盖 /etc/sysctl.conf
   local sysctl_file=/etc/sysctl.d/99-nakis-tune.conf
   cat > "$sysctl_file" << 'EOF'
 fs.file-max                     = 6815744
@@ -679,9 +670,7 @@ net.ipv6.conf.default.forwarding= 1
 net.ipv4.conf.all.route_localnet= 1
 EOF
 
-  # 尝试加载 bbr 模块
   modprobe tcp_bbr 2>/dev/null || true
-
   sysctl --system >/dev/null 2>&1 || sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
 
   local cc qdisc
@@ -704,7 +693,6 @@ check_port_free() {
 do_install() {
   ensure_tools
   ensure_go
-  # 安装时自动做系统调优（可用 NAKIS_TUNE=0 跳过）
   if [ "${NAKIS_TUNE:-1}" = 1 ]; then
     tune_system
   fi
@@ -772,20 +760,19 @@ do_sync_cert() {
 
 do_check() {
   load_settings
-  echo "系统：$(uname -sm)  布局：\( LAYOUT  systemd： \)(use_systemd && echo 是 || echo 否)"
-  [ -x "$BIN" ] && echo "程序：\( BIN（ \)("$BIN" version 2>/dev/null)）" || echo "程序：未安装"
-  echo "监听端口 \( PORT： \)(listening && echo 正在监听 || echo 未监听)"
-  local ip; ip=\( (detect_ip); echo "公网 IPv4： \){ip:-取不到}"
-  if [ -n "$HOSTS" ] && [ -n "$ip" ] && [[ "\( HOSTS" =\~ ^[0-9.,]+ \) ]] && [[ ",$HOSTS," != *",$ip,"* ]]; then
+  echo "系统：$(uname -sm)  布局：$LAYOUT  systemd：$(use_systemd && echo 是 || echo 否)"
+  [ -x "$BIN" ] && echo "程序：$BIN（$("$BIN" version 2>/dev/null)）" || echo "程序：未安装"
+  echo "监听端口 $PORT：$(listening && echo 正在监听 || echo 未监听)"
+  local ip; ip=$(detect_ip); echo "公网 IPv4：${ip:-取不到}"
+  if [ -n "$HOSTS" ] && [ -n "$ip" ] && [[ "$HOSTS" =~ ^[0-9.,]+$ ]] && [[ ",$HOSTS," != *",$ip,"* ]]; then
     warn "配置里的地址（$HOSTS）和本机公网 IP（$ip）不一致，如果不是 NAT / 转发请用 nakisctl config 修改"
   fi
   local avail; avail=$(check_cc)
-  echo "可用拥塞控制：\( {avail:-未知}（当前设置： \){CONGESTION:-系统默认}）"
+  echo "可用拥塞控制：${avail:-未知}（当前设置：${CONGESTION:-系统默认}）"
   if [[ " $avail " != *" bbr "* ]]; then echo "  提示：本机没有加载 bbr，想用的话先运行：modprobe tcp_bbr"; fi
   if command -v ufw >/dev/null 2>&1; then echo "ufw：$(ufw status 2>/dev/null | head -n1)"; fi
   if command -v firewall-cmd >/dev/null 2>&1; then echo "firewalld：$(firewall-cmd --state 2>/dev/null)"; fi
   echo "云厂商的安全组 / 防火墙需要你自己在控制台放行 TCP $PORT"
-  # 简单显示 Swap 状态
   if command -v swapon >/dev/null 2>&1; then
     echo "Swap："
     swapon --show 2>/dev/null || echo "  无"
@@ -798,7 +785,7 @@ do_status() {
   if server_alive; then ok "服务运行中"; else warn "服务没有运行"; fi
   echo "  程序版本：$("$BIN" version 2>/dev/null)"
   echo "  监听：$BIND:$PORT（本机 $(listening && echo 可连接 || echo 连不上)）"
-  echo "  加密：\( TLS_MODE，ECH： \)([ "$ECH" = 1 ] && echo "开（$ECH_PUBLIC）" || echo 关)"
+  echo "  加密：$TLS_MODE，ECH：$([ "$ECH" = 1 ] && echo "开（$ECH_PUBLIC）" || echo 关)"
   echo "  地址：$HOSTS    节点名：$NODE_NAME"
   echo "  uuid：${UUID:0:8}…"
   echo "  配置目录：$CONF"
@@ -826,7 +813,7 @@ menu() {
   local pick
   while :; do
     echo
-    echo "\( {C_B}nakis 服务端管理 \){C_0}"
+    echo "${C_B}nakis 服务端管理${C_0}"
     echo "  1) 查看分享链接 / 订阅"
     echo "  2) 修改配置"
     echo "  3) 启动   4) 停止   5) 重启"
@@ -887,7 +874,7 @@ main() {
   esac
 }
 
-# ---------------------------------------------------------------- 运行相关函数（保持原逻辑）----
+# ---------------------------------------------------------------- 运行相关 ----
 
 SVC_USER=
 prepare_service_user() {
@@ -909,17 +896,17 @@ prepare_service_user() {
 log_file() { printf '%s/server.log' "$STATE"; }
 pid_file() { printf '%s/server.pid' "$STATE"; }
 
-proc_is() { # pid 命令行里必须出现的片段（防止 pid 被别的进程复用后误杀）
+proc_is() {
   local pid=$1 want=$2 cmd=
-  [[ "\( pid" =\~ ^[0-9]+ \) ]] || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  if [ -r "/proc/\( pid/cmdline" ]; then cmd= \)(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
+  if [ -r "/proc/$pid/cmdline" ]; then cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
   else cmd=$(ps -p "$pid" -o args= 2>/dev/null); fi
   [[ "$cmd" == *"$want"* ]]
 }
 
 bg_alive() {
-  proc_is "\( (cat " \)(pid_file)" 2>/dev/null)" "$STATE/server.run"
+  proc_is "$(cat "$(pid_file)" 2>/dev/null)" "$STATE/server.run"
 }
 
 stop_pid() {
@@ -934,7 +921,7 @@ stop_pid() {
 bg_stop() {
   local pf cf pid child
   pf=$(pid_file); cf="$STATE/server.child"
-  pid=$(cat "\( pf" 2>/dev/null); child= \)(cat "$cf" 2>/dev/null)
+  pid=$(cat "$pf" 2>/dev/null); child=$(cat "$cf" 2>/dev/null)
   stop_pid "$pid" "$STATE/server.run" 16
   stop_pid "$child" "$BIN" 4
   rm -f "$pf" "$cf"
@@ -942,10 +929,10 @@ bg_stop() {
 
 bg_start() {
   local run log
-  run=\( STATE/server.run; log= \)(log_file)
+  run=$STATE/server.run; log=$(log_file)
   mkdir -p "$STATE"
   bg_stop
-  if [ -f "\( log" ] && [ " \)(wc -c <"$log" 2>/dev/null || echo 0)" -gt 5242880 ]; then tail -c 1048576 "$log" >"$log.tmp" && mv "$log.tmp" "$log"; fi
+  if [ -f "$log" ] && [ "$(wc -c <"$log" 2>/dev/null || echo 0)" -gt 5242880 ]; then tail -c 1048576 "$log" >"$log.tmp" && mv "$log.tmp" "$log"; fi
   cat >"$run" <<EOF
 #!/usr/bin/env bash
 echo \$\$ > "$(pid_file)"
@@ -1021,13 +1008,13 @@ server_alive() {
 show_log() {
   local n=${1:-40}
   if has_unit; then journalctl -u "$UNIT" -n "$n" --no-pager 2>/dev/null
-  elif [ -f "$(log_file)" ]; then tail -n "\( n" " \)(log_file)"
+  elif [ -f "$(log_file)" ]; then tail -n "$n" "$(log_file)"
   else echo "（还没有日志）"; fi
 }
 
 follow_log() {
   if has_unit; then journalctl -u "$UNIT" -f
-  elif [ -f "\( (log_file)" ]; then tail -n 40 -f " \)(log_file)"
+  elif [ -f "$(log_file)" ]; then tail -n 40 -f "$(log_file)"
   else echo "（还没有日志）"; fi
 }
 
@@ -1040,7 +1027,7 @@ wait_listening() {
   local i s1 s2
   for i in $(seq 1 24); do
     if server_alive && listening; then
-      s1=\( (server_sig); sleep 1; s2= \)(server_sig)
+      s1=$(server_sig); sleep 1; s2=$(server_sig)
       if [ "$s1" = "$s2" ] && server_alive && listening; then return 0; fi
     else
       sleep 0.5
@@ -1071,18 +1058,18 @@ restart_and_report() {
   fi
 }
 
-apply_config() { # 写文件 + 证书 + 重启
+apply_config() {
   mk_conf_dir
   [ -x "$BIN" ] || die "还没有安装程序，请先运行：nakisctl install"
   case "$TLS_MODE" in
     self)
-      if [ ! -f "\( CONF/cert.pem" ] || [ " \){FORCE_CERT:-0}" = 1 ] || [ "$(cat "$CONF/cert.hosts" 2>/dev/null)" != "$HOSTS" ] || [ -f "$CONF/.own" ]; then
+      if [ ! -f "$CONF/cert.pem" ] || [ "${FORCE_CERT:-0}" = 1 ] || [ "$(cat "$CONF/cert.hosts" 2>/dev/null)" != "$HOSTS" ] || [ -f "$CONF/.own" ]; then
         make_cert; echo "$HOSTS" >"$CONF/cert.hosts"; rm -f "$CONF/.own"
       fi ;;
     own) sync_own_cert; touch "$CONF/.own" ;;
   esac
   if [ "$TLS_MODE" != plain ] && [ "$ECH" = 1 ]; then
-    if [ ! -f "\( CONF/ech_keys.json" ] || [ " \){FORCE_ECH:-0}" = 1 ] || [ "$(cat "$CONF/ech.public" 2>/dev/null)" != "$ECH_PUBLIC" ]; then
+    if [ ! -f "$CONF/ech_keys.json" ] || [ "${FORCE_ECH:-0}" = 1 ] || [ "$(cat "$CONF/ech.public" 2>/dev/null)" != "$ECH_PUBLIC" ]; then
       make_ech; echo "$ECH_PUBLIC" >"$CONF/ech.public"
     fi
   fi
@@ -1096,16 +1083,16 @@ apply_config() { # 写文件 + 证书 + 重启
 wizard() {
   local first=${1:-0} ip
   echo
-  echo "\( {C_B}—— 基本设置 —— \){C_0}（直接回车 = 使用方括号里的值；可选项输入 - 表示清空）"
-  if [ -z "\( HOSTS" ] && [ -z " \){NAKIS_HOSTS:-}${NAKIS_HOST:-}" ]; then
-    ip=\( (detect_ip); HOSTS= \){ip:-}
+  echo "${C_B}—— 基本设置 ——${C_0}（直接回车 = 使用方括号里的值；可选项输入 - 表示清空）"
+  if [ -z "$HOSTS" ] && [ -z "${NAKIS_HOSTS:-}${NAKIS_HOST:-}" ]; then
+    ip=$(detect_ip); HOSTS=${ip:-}
   fi
-  [ -n "\( {NAKIS_HOST:-}" ] && [ -z " \){NAKIS_HOSTS:-}" ] && NAKIS_HOSTS=$NAKIS_HOST
+  [ -n "${NAKIS_HOST:-}" ] && [ -z "${NAKIS_HOSTS:-}" ] && NAKIS_HOSTS=$NAKIS_HOST
   prompt HOSTS "客户端连接用的地址（公网 IP 或域名，多个用逗号隔开，每个出一条链接）"
   [ -n "$HOSTS" ] || die "必须提供服务器地址（NAKIS_HOSTS=ip 或域名）"
   prompt PORT "监听端口"
   prompt NODE_NAME "节点名称（客户端里显示）"
-  if [ -z "\( UUID" ]; then UUID= \)(new_uuid); fi
+  if [ -z "$UUID" ]; then UUID=$(new_uuid); fi
   prompt UUID "uuid（回车沿用；想换就粘贴你自己的）"
 
   choose TLS_MODE "传输加密方式：" \
@@ -1130,7 +1117,7 @@ wizard() {
     if yesno "要自定义高级参数吗（监听地址、DNS、限制、超时、合包 / 整形、拥塞控制…）？" n; then ADVANCED=1; fi
   fi
   echo
-  echo "\( {C_B}—— 高级参数 —— \){C_0}"
+  echo "${C_B}—— 高级参数 ——${C_0}"
   prompt BIND "监听地址（0.0.0.0 = 所有 IPv4；:: = 所有地址）" "" adv
   prompt DNS "解析目标域名用的 DNS 服务器（逗号分隔，留空 = 系统默认）" opt adv
   prompt ALLOW_PRIVATE "是否允许访问内网 / 本机地址（true 有风险：别人可借你的服务器探测内网）" "" adv
