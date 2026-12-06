@@ -11,7 +11,7 @@
 ### 🧰 服务端一键脚本
 
 ```sh
-   curl -fsSL https://raw.githubusercontent.com/n-yarvex/nakis/main/tool/nakis-install.sh -o nakis-install.sh && bash nakis-install.sh
+   curl -fsSL https://raw.githubusercontent.com/n-yarvex/nakis/main/nakis-install.sh -o nakis-install.sh && bash nakis-install.sh
 ```
 
 ---
