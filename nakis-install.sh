@@ -934,7 +934,8 @@ bg_stop() {
   stop_pid "$pid" "$STATE/server.run" 16
   stop_pid "$child" "$BIN" 4
   while read -r p a; do
-    [ "$p" = "$" ] && continue
+    [ "$p" = "$$" ] && continue
+    [ "$p" = "$PPID" ] && continue
     case "$a" in
       *"$STATE/server.run"*) stop_pid "$p" "$STATE/server.run" 8 ;;
       *"$BIN server -c $CONF/server.json"*) stop_pid "$p" "$BIN" 4 ;;
