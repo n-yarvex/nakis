@@ -251,7 +251,7 @@ version=1, cmd=1(hug), id_len=0, host_len, host, port</code></pre>
 <li>按 RFC 8484 发 GET，查询 A 记录；消息按 128 字节块填充（RFC 8467）。</li>
 <li>多个服务器错峰赛跑，最近成功的排到前面；结果缓存，TTL 夹在 1 分钟到 1 小时。</li>
 <li>没有点的名字、<code>.local</code>、以及 DoH 全部失败时回退系统解析器。</li>
-<li>只查 IPv4；IPv6 字面量目标仍然可用。这是 tsudoku 的实现取舍：避免在 IPv6 路由差的环境拖慢每次拨号。</li>
+<li>只查 IPv4；IPv6 字面量目标仍然可用。这是本实现的取舍：避免在 IPv6 路由差的环境拖慢每次拨号。</li>
 <li>客户端只用它解析 <code>server</code>；目标域名仍然原样交给服务端远端解析。服务端用它解析目标。</li>
 </ul>
 
