@@ -272,6 +272,7 @@ version=1, cmd=1(hug), id_len=0, host_len, host, port</code></pre>
 <tr><td><code>mk</code>, <code>mp</code>, <code>ms</code>, <code>mt</code>, <code>mr</code></td><td>mux keepalive/probe_after/silent_ping/pong_timeout/retire_after</td></tr>
 </table>
 <p>订阅就是每行一个 <code>nakis://</code> 链接，或它们的 base64。空行和 <code>#</code> 开头的行忽略。</p>
+<p><code>nakis link -s server.json -host example.com -transport ws|nudp [-security enc] [-ws-path /nakis] [-ws-host cdn.example.com]</code> 可以直接生成对应节点。一键脚本的 <code>link</code> 会为每个地址生成 <code>tcp</code>、<code>ws</code>、<code>nudp</code>（TLS 模式）和 <code>nudp-enc</code> 四个入口；明文模式跳过 <code>nudp</code> TLS。</p>
 
 <h2 id="limits">11. 常量与边界</h2>
 <table>
