@@ -541,7 +541,7 @@ body[data-view=home] #homebtn{display:none}
   &quot;https://cloudflare-dns.com/dns-query&quot;,
   &quot;https://dns.google/dns-query&quot;
 ]</code></pre></div>
-<p>多个端点会错峰赛跑，最近成功的端点会被优先使用；全部失败时回退系统解析器。服务端只查 A 记录，所以只支持 IPv4 的 DoH 端点就够了；IPv6 字面量目标不经过 DNS。想自建 DoH 入口可以看 <a href="https://github.com/n-yarvex/CF-DOH">CF-DOH</a>——单文件 Cloudflare Worker，RFC 8484，可给 Cloudflare 站点注入 ECH；它的 ECH 注入只作用在 HTTPS 记录上，而 nakis 这里只查 A，所以接到 nakis 时会当普通 DoH 用。详细查询行为见 <a href="#spec-8-5">8.5</a>。</p>
+<p>多个端点会错峰赛跑，最近成功的端点会被优先使用；全部失败时回退系统解析器。服务端只查 A 记录，所以只支持 IPv4 的 DoH 端点就够了；IPv6 字面量目标不经过 DNS。想自建 DoH 入口可以看 <a href="https://github.com/n-yarvex/CF-DOH">CF-DOH</a>——单文件 Cloudflare Worker，RFC 8484，可给 Cloudflare 站点注入 ECH；它的 ECH 注入只作用在 HTTPS 记录上，而 nakis 这里只查 A，所以接到 nakis 时会当普通 DoH 用。详细查询行为见 <a href="#spec-8-5-doh-解析-34">8.5</a>。</p>
 <h3 id="cfg-3-3-容量与超时-12">3.3 容量与超时<a class="pl" href="#cfg-3-3-容量与超时-12" aria-label="链接到此处">#</a></h3>
 <div class="tw"><table>
 <thead>
