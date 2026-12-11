@@ -150,7 +150,7 @@ func (l *Lair) serveMuxUDP(ctx context.Context, st *mux.Stream, a udpAddr) {
 	}
 	pc, err := net.ListenUDP(network, &net.UDPAddr{})
 	if err != nil {
-		_ = st.Close()
+			_ = st.Close()
 		return
 	}
 	defer pc.Close()

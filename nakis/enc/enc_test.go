@@ -1,7 +1,6 @@
 package enc
 
 import (
-	"bytes"
 	"crypto/rand"
 	"io"
 	"net"
@@ -10,20 +9,14 @@ import (
 )
 
 func TestHandshakeAndStream(t *testing.T) {
-	uuid := make([]byte, 16)
-	_, _ = rand.Read(uuid)
-	client, err := ClientFor(uuid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := ServerFor(uuid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	psk := make([]byte, 16)
+	_, _ = rand.Read(psk)
+	client, _ := ClientFor(psk)
+	server, _ := ServerFor(psk)
 	a, b := net.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		sc, _, err := server.Handshake(b)
+		sc, err := server.Handshake(b)
 		if err != nil {
 			done <- err
 			return
@@ -35,7 +28,8 @@ func TestHandshakeAndStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := bytes.Repeat([]byte("encrypted-nakis-"), 5000)
+	msg := make([]byte, 70000)
+	_, _ = rand.Read(msg)
 	werr := make(chan error, 1)
 	go func() {
 		_, err := sc.Write(msg)
@@ -45,7 +39,7 @@ func TestHandshakeAndStream(t *testing.T) {
 	if _, err := io.ReadFull(sc, got); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, msg) {
+	if string(got) != string(msg) {
 		t.Fatal("payload mismatch")
 	}
 	if err := <-werr; err != nil {
@@ -67,16 +61,10 @@ func TestWrongKey(t *testing.T) {
 	server, _ := ServerFor(other)
 	a, b := net.Pipe()
 	go func() {
-		_, _, _ = server.Handshake(b)
+		_, _ = server.Handshake(b)
 		_ = b.Close()
 	}()
-	sc, err := client.Handshake(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = sc.Write([]byte("hello"))
-	_, err = io.ReadAll(sc)
-	if err == nil {
+	if _, err := client.Handshake(a); err == nil {
 		t.Fatal("wrong key was accepted")
 	}
 }

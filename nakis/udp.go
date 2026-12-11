@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	nudpHost   = "nudp.nakis.arpa"
-	udpPadMax  = 400
-	udpTick    = 10 * time.Second
-	udpFlowCap = 512
+	nudpHost    = "nudp.nakis.arpa"
+	udpPadMax   = 400
+	udpTick     = 10 * time.Second
+	udpFlowCap  = 512
 )
 
 var errMangled = errors.New("nakis: malformed udp record")

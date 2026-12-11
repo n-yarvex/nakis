@@ -265,7 +265,7 @@ func (l *Lair) welcome(ctx context.Context, raw net.Conn) (*Tunnel, error) {
 	}
 	if bytes.HasPrefix(head, []byte("NENC")) {
 		_, _ = br.Discard(4)
-		sc, _, err := l.enc.Handshake(bc)
+		sc, err := l.enc.Handshake(bc)
 		if err != nil {
 			return nil, fmt.Errorf("enc: %w", err)
 		}

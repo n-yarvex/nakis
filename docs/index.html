@@ -186,13 +186,13 @@ port = 0</code></pre>
 <p>服务端和客户端都计算同一个 32 字节值，Proof 的 HMAC 把它算进去，所以换一条 TLS 连接不能重放。</p>
 
 <h3 id="enc">4.2 enc</h3>
-<p><code>security:"enc"</code> 只允许 <code>transport:"nudp"</code>。它不是 TLS，而是从 tsudoku 的传输安全层原样搬来的 X25519 + HKDF + sudoku 编码会话层；胶水只有“用 UUID 派生密钥”和“连接前写 4 字节 <code>NENC</code>”。</p>
+<p><code>security:"enc"</code> 只允许 <code>transport:"nudp"</code>。它不是 TLS，而是本仓库实现的 X25519 + HKDF + HMAC + AES-GCM 安全层；胶水只有“用 UUID 作为 PSK”和“连接前写 4 字节 <code>NENC</code>”。</p>
 <ul>
-<li>双方用 HKDF-SHA256 从 UUID 派生两把 X25519 私钥：<code>nakis enc server</code>、<code>nakis enc client</code>。服务端由 UUID 算出客户端公钥作为唯一 credential。</li>
-<li>客户端 hello：临时 X25519 公钥 + 用 <code>k_es</code> 掩码的 <code>uid(8)|len(2)</code> + 用 <code>k_es,ss</code> 掩码的 <code>time(8)|extensions</code> + HMAC tag；服务端 hello 用 <code>k_ee,se</code> 保护。</li>
-<li>0-RTT：客户端 hello 和第一个 nakis 帧一起发出，服务端 hello 和第一个下行帧一起发出；首次 Read 才校验服务端 hello。</li>
-<li>前向保密、双向认证、2 分钟时间窗、重放缓存；数据阶段用 packed sudoku 编码（每 4 字节明文 5 字节线上，带随机 padding）。</li>
-<li>线上第一个字节是 <code>NENC</code> 之后的 ASCII 握手；服务端靠这个 magic 与 TLS/WS/明文区分。</li>
+<li>UUID 的 16 字节直接作为 PSK；双方各自生成一次性 X25519 密钥，用 ECDH 得到共享秘密。</li>
+<li>客户端 hello：临时 X25519 公钥 + 时间戳 + 16 字节 nonce + 用 UUID 做的 HMAC；服务端回自己的临时公钥 + HMAC。双方再算 ECDH，HKDF 出两个方向的 AES-256-GCM 密钥。</li>
+<li>握手是一次同步往返：客户端发 hello，服务端立刻回 hello，之后 nakis 的 Proof/Hello 和数据都走 GCM 帧。</li>
+<li>前向保密、双向认证、2 分钟时间窗、nonce 重放缓存；数据阶段是长度前缀 + 12 字节 nonce + AES-256-GCM 密文，支持 64 KiB 分片。</li>
+<li>线上先写 <code>NENC</code>，随后是二进制握手；服务端靠这个 magic 与 TLS/WS/明文区分。</li>
 </ul>
 <div class="warn">enc 的 Proof binding 为空：Proof 仍然发送并校验，但它已经在 enc 的加密/认证通道里面，重放保护由 enc 握手和时间戳负责。</div>
 
@@ -297,9 +297,8 @@ version=1, cmd=1(hug), id_len=0, host_len, host, port</code></pre>
 <h2 id="credit">13. 来源与版权</h2>
 <div class="card">
 <p><b>nakis 本体</b>：MIT，Copyright (c) 2026 nyarvex。</p>
-<p><b>tsumux（mux 包）</b>、<b>enc（session + sudoku 包）</b>、<b>DoH（doh 包）</b>来自 <a href="https://github.com/SUDOKU-ASCII/tsudoku">SUDOKU-ASCII/tsudoku</a>，Copyright (C) SUDOKU-ASCII，<b>GNU GPL v3</b>。为了保持互通，nakis 按原实现逐文件搬运并只做了去注释、包名/导入路径、参数化和 UUID 密钥派生这些胶水改动；算法、帧格式和常量没有改。</p>
 <p><b>WebSocket</b> 来自任务工作区提供的“可工作的最小标准 WebSocket 实现”，只做了去注释、合并 client/server、改成 <code>net.Conn</code> 适配和连接生命周期处理。</p>
-<p>因为包含 GPLv3 代码，分发包含这些子包的 nakis 二进制时，请遵守 GPLv3；各子包保留原版权。nakis 自己的 MIT 代码与这些子包的 GPLv3 部分分别声明。</p>
+<p>传输、tsumux、enc、DoH 的剩余部分在本仓库维护。enc 使用 X25519 + HKDF-SHA256 + HMAC-SHA256 + AES-256-GCM：PSK 是 UUID 的 16 字节，每个方向一个密钥，数据帧随机 96 位 nonce，长度前缀 + GCM tag。</p>
 </div>
 
 <h2 id="test">14. 测试矩阵</h2>

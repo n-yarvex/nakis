@@ -17,17 +17,17 @@ const (
 )
 
 type Config struct {
-	InitialWindow int
-	MaxWindow     int
-	BatchSize     int
-	DgramQueue    int
-	AcceptBacklog int
-	DgramBacklog  int
-	TickMin       time.Duration
-	ProbeAfter    time.Duration
-	SilentPing    time.Duration
-	PongTimeout   time.Duration
-	RetireAfter   time.Duration
+	InitialWindow  int
+	MaxWindow      int
+	BatchSize      int
+	DgramQueue     int
+	AcceptBacklog  int
+	DgramBacklog   int
+	TickMin        time.Duration
+	ProbeAfter     time.Duration
+	SilentPing     time.Duration
+	PongTimeout    time.Duration
+	RetireAfter    time.Duration
 }
 
 func (c Config) repair() Config {
