@@ -1,4 +1,4 @@
-package main
+package runtime
 
 import (
 	"context"
@@ -7,7 +7,8 @@ import (
 	"net"
 	"sync"
 
-	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/internal/mux"
+	"github.com/n-yarvex/nakis/internal/protocol"
 )
 
 type muxLink struct {
@@ -35,12 +36,12 @@ func (m *muxLink) connect(ctx context.Context) (*mux.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	hello, err := HelloBytes(nudpHost, 0)
+	hello, err := protocol.HelloBytes(nudpHost, 0)
 	if err != nil {
 		_ = tun.Close()
 		return nil, err
 	}
-	first := append(MakeProof(m.k.scout.id, tun.bind), hello...)
+	first := append(protocol.MakeProof(m.k.scout.id, tun.Bind), hello...)
 	if err := tun.Send(nil, first); err != nil {
 		_ = tun.Close()
 		return nil, err
@@ -49,7 +50,7 @@ func (m *muxLink) connect(ctx context.Context) (*mux.Session, error) {
 		_ = tun.Close()
 		return nil, err
 	}
-	return mux.Client(tun, m.k.cfg.Mux.native()), nil
+	return mux.Client(tun, m.k.cfg.Mux.Native()), nil
 }
 
 func (m *muxLink) session(ctx context.Context) (*mux.Session, error) {
@@ -143,7 +144,7 @@ func pipeMux(app net.Conn, st *mux.Stream) {
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(app, st)
-		closeWrite(app)
+		protocol.CloseWrite(app)
 	}()
 	wg.Wait()
 }

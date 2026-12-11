@@ -1,4 +1,4 @@
-package main
+package runtime
 
 import (
 	"context"
@@ -11,12 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/internal/mux"
+	"github.com/n-yarvex/nakis/internal/protocol"
 )
 
-func (l *Lair) nudp(ctx context.Context, mc *Tunnel) bool {
+func (l *Lair) nudp(ctx context.Context, mc *protocol.Tunnel) bool {
 	l.logger.Debug("nakis nudp", "remote", mc.RemoteAddr().String())
-	if err := sendWithPad(mc, CozyByte); err != nil {
+	if err := sendWithPad(mc, protocol.CozyByte); err != nil {
 		return false
 	}
 	sess := mux.Server(mc, l.muxCfg)
@@ -79,7 +80,7 @@ func (l *Lair) serveMuxTCP(ctx context.Context, st *mux.Stream, a udpAddr) {
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(up, st)
-		closeWrite(up)
+		protocol.CloseWrite(up)
 		done <- struct{}{}
 	}()
 	go func() {

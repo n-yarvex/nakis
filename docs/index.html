@@ -1021,8 +1021,8 @@ body[data-view=home] #homebtn{display:none}
 <thead>
 <tr>
 <th></th>
-<th>客户端（<code>secure.go: TLSClientConfig</code>）</th>
-<th>服务端（<code>secure.go: TLSServerConfig</code>）</th>
+<th>客户端（<code>internal/secure/secure.go: TLSClientConfig</code>）</th>
+<th>服务端（<code>internal/secure/secure.go: TLSServerConfig</code>）</th>
 </tr>
 </thead>
 <tbody>
@@ -1061,14 +1061,14 @@ body[data-view=home] #homebtn{display:none}
 <p><strong>证书校验（客户端）</strong></p>
 <ol>
 <li><code>tls_pins</code> 为空：使用系统根证书做标准校验，校验的主机名为 <code>sni</code>；此时 <code>sni</code> 必须非空。</li>
-<li><code>tls_pins</code> 非空：关闭标准校验（<code>InsecureSkipVerify = true</code>），改用自定义校验：取服务端发送的<strong>叶子证书</strong>，计算其 <code>SubjectPublicKeyInfo</code>（DER）的 <strong>SHA-256</strong>，必须等于某个 pin；否则握手失败。pin 的文本形式为 64 位十六进制（大小写不限、允许 <code>:</code> 分隔，内部会去掉冒号并转小写，<code>secure.go: normalizePin</code>）。<strong>该模式不检查证书有效期、域名、签发链。</strong></li>
+<li><code>tls_pins</code> 非空：关闭标准校验（<code>InsecureSkipVerify = true</code>），改用自定义校验：取服务端发送的<strong>叶子证书</strong>，计算其 <code>SubjectPublicKeyInfo</code>（DER）的 <strong>SHA-256</strong>，必须等于某个 pin；否则握手失败。pin 的文本形式为 64 位十六进制（大小写不限、允许 <code>:</code> 分隔，内部会去掉冒号并转小写，<code>internal/secure/secure.go: normalizePin</code>）。<strong>该模式不检查证书有效期、域名、签发链。</strong></li>
 </ol>
-<p><strong>记录层批量器（<code>wire.go: Batcher</code>，实现细节，不影响互通）</strong>：TLS 下每个 nakis 帧用一次 <code>Write</code>。当帧长度 ≤ 16384 字节（<code>recordPlain</code>）时一帧对应一条 TLS 记录；大于 16384 时，Go 的 TLS 会拆成多条记录，批量器把这些记录合并成一次底层 <code>Write</code>。</p>
+<p><strong>记录层批量器（<code>internal/protocol/wire.go: Batcher</code>，实现细节，不影响互通）</strong>：TLS 下每个 nakis 帧用一次 <code>Write</code>。当帧长度 ≤ 16384 字节（<code>recordPlain</code>）时一帧对应一条 TLS 记录；大于 16384 时，Go 的 TLS 会拆成多条记录，批量器把这些记录合并成一次底层 <code>Write</code>。</p>
 <h3 id="spec-2-3-ech-6">2.3 ECH<a class="pl" href="#spec-2-3-ech-6" aria-label="链接到此处">#</a></h3>
 <ul>
 <li>ECHConfig 版本号 <code>0xfe0d</code>。</li>
 <li>客户端配置项 <code>ech_config</code> = <strong>ECHConfigList</strong> 的 base64（标准 base64，带填充）；服务端 <code>ech_keys[].config</code> = 单个 <strong>ECHConfig</strong> 的 base64，<code>key</code> = 32 字节 X25519 私钥的 base64，<code>retry</code> = 是否作为 retry 配置下发。</li>
-<li>参考实现生成的 ECHConfig 内容（<code>secure.go: NewECH</code>）：</li>
+<li>参考实现生成的 ECHConfig 内容（<code>internal/secure/secure.go: NewECH</code>）：</li>
 </ul>
 <div class="cb"><button class="cp" type="button">复制</button><pre><code>ECHConfig        = version(2)=0xfe0d  length(2)  contents
 contents         = config_id(1)
@@ -1226,7 +1226,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <li><code>binding</code>：第 2.4 节，明文模式为空。</li>
 <li>字符串 <code>"nakis/auth/v1"</code> 为 13 个 ASCII 字节，无结尾 <code>\0</code>。</li>
 </ul>
-<h3 id="spec-4-2-校验算法-服务端-proof-go-guard-accept-13">4.2 校验算法（服务端，<code>proof.go: Guard.Accept</code>）<a class="pl" href="#spec-4-2-校验算法-服务端-proof-go-guard-accept-13" aria-label="链接到此处">#</a></h3>
+<h3 id="spec-4-2-校验算法-服务端-proof-go-guard-accept-13">4.2 校验算法（服务端，<code>internal/protocol/proof.go: Guard.Accept</code>）<a class="pl" href="#spec-4-2-校验算法-服务端-proof-go-guard-accept-13" aria-label="链接到此处">#</a></h3>
 <p>按<strong>严格的顺序</strong>执行，任一步失败即拒绝（拒绝后的行为见第 7 章）：</p>
 <ol>
 <li>长度必须恰为 56，否则 <code>ErrBadMac</code>。（服务端接入时，首帧 body 只要 ≥ 56 字节就取其前 56 字节交给 <code>Guard.Accept</code>，小于 56 字节则不经校验直接当作被拒；见 7.1。）</li>
@@ -1287,7 +1287,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 </table></div>
 <p>示例：<code>example.com:443</code> → <code>01 01 00 0b 65 78 61 6d 70 6c 65 2e 63 6f 6d 01 bb</code>（17 字节）。</p>
 <p>服务端拼出的目标地址为 <code>net.JoinHostPort(host, port)</code>（IPv6 自动加方括号）。<strong>域名解析发生在服务端</strong>，客户端不做本地 DNS。</p>
-<p>服务端读 Hello 的时序（<code>server.go: serveOne</code>）：每次开始读 Hello 前，把 TCP 读截止时间设为「现在 + <code>idle_timeout</code>」；读到 Hello 的第一个字节（版本）后，该隧道被标记为「忙」（优雅关闭时区分空闲与进行中，8.4）；读完整个 Hello 后清除读截止时间，之后各阶段使用各自的超时（5.4）。Hello 本身没有单独的读超时：从版本字节到端口号必须在 <code>idle_timeout</code> 内到齐。<code>host</code> 恰好等于 <code>nudp.nakis.arpa</code> 时进入 NUDP/tsumux（第 17 章），其余情况拨号。</p>
+<p>服务端读 Hello 的时序（<code>internal/runtime/server.go: serveOne</code>）：每次开始读 Hello 前，把 TCP 读截止时间设为「现在 + <code>idle_timeout</code>」；读到 Hello 的第一个字节（版本）后，该隧道被标记为「忙」（优雅关闭时区分空闲与进行中，8.4）；读完整个 Hello 后清除读截止时间，之后各阶段使用各自的超时（5.4）。Hello 本身没有单独的读超时：从版本字节到端口号必须在 <code>idle_timeout</code> 内到齐。<code>host</code> 恰好等于 <code>nudp.nakis.arpa</code> 时进入 NUDP/tsumux（第 17 章），其余情况拨号。</p>
 <h3 id="spec-5-2-应答-服务端-客户端-18">5.2 应答（服务端 → 客户端）<a class="pl" href="#spec-5-2-应答-服务端-客户端-18" aria-label="链接到此处">#</a></h3>
 <p>应答是下行字节流的第一个字节：</p>
 <div class="tw"><table>
@@ -1326,14 +1326,14 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <p>应答之后双方各自把对端的 DATA 帧 body 原样交给本地连接（客户端交给应用，服务端交给目标）。两个方向完全独立、互不等待。</p>
 <h3 id="spec-5-4-结束-nap-交换-20">5.4 结束：NAP 交换<a class="pl" href="#spec-5-4-结束-nap-交换-20" aria-label="链接到此处">#</a></h3>
 <p>NAP（<code>0x0000</code>）是「我这个方向的数据到此为止」的标记，也就是线上的半关闭信号。<strong>每一方在会话中发送且只发送一个 NAP，并读到对端的 NAP</strong>，之后流恰好停在帧边界上，隧道才可以被复用（第 6 章）。两个方向的 NAP 彼此<strong>不必同时</strong>：先发的一方只是自己不再发送，仍然继续接收，直到对端的 NAP 到来（或超时）。</p>
-<p><strong>服务端视角</strong>（<code>server.go: nest</code>）：</p>
+<p><strong>服务端视角</strong>（<code>internal/runtime/server.go: nest</code>）：</p>
 <ol>
 <li><strong>目标先结束</strong>（读到 EOF，目标不再发送）→ 把已缓冲的数据发完（<code>gate.Flush</code>）→ 发 NAP（若尚未发过应答字节则先发 <code>0x00</code>）。之后<strong>继续</strong>把客户端的上行写给目标（目标可能还在读），等待客户端的 NAP；等待期间隧道读超时为 <code>half_close_timeout</code>，每收到一帧就重新计时。收到 NAP 后上行写完，隧道可复用。</li>
 <li><strong>客户端先结束</strong>（先收到客户端的 NAP）→ 把已收到的上行数据写完，对目标连接做 <strong><code>CloseWrite</code></strong>（只发 FIN，不关读）→ <strong>继续读目标并转发</strong>，直到目标 EOF，再发自己的 NAP，最后才关闭目标。这段读目标的超时同样是滚动的 <code>half_close_timeout</code>。因为客户端的 NAP 已经读到，不再等待。</li>
 <li><strong>目标异常结束</strong>（复位、读超时等非 EOF 错误）→ 视为中止：关闭目标，丢弃未写出的上行队列，发 NAP，以 <strong>5 秒</strong>（<code>serverDrain</code>）为读超时等待客户端的 NAP；收到则隧道可复用，否则关闭。</li>
 <li>任何隧道读写错误 → 标记 broken，隧道关闭，不复用。</li>
 </ol>
-<p><strong>客户端视角</strong>（<code>client.go: shuttle / upstream / downstream</code>）：</p>
+<p><strong>客户端视角</strong>（<code>internal/runtime/client.go: shuttle / upstream / downstream</code>）：</p>
 <ol>
 <li><strong>应用先结束</strong>（读到 EOF，应用不再发送）→ 把缓冲的上行数据发完 → 发 NAP → <strong>继续</strong>把下行数据交给应用，直到服务端的 NAP。等待期间隧道读超时为 <code>half_close_timeout</code>（滚动，每收到一帧重新计时）。</li>
 <li><strong>服务端先结束</strong>（先收到服务端的 NAP）→ 对应用连接做 <code>CloseWrite</code>（把 FIN 传给应用），<strong>继续</strong>读应用的上行并转发，直到应用也结束（读超时为滚动的 <code>half_close_timeout</code>），然后发自己的 NAP。</li>
@@ -1451,7 +1451,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <p>保证的范围：<strong>诚实对端 + 上表任一异常，都不会让一个会话的字节出现在另一个会话里</strong>。不保证的范围：已认证的对端如果在<strong>下一个会话的 Hello 发出之后</strong>才主动注入字节，该字节与合法应答无法区分（协议没有会话编号）；明文模式下路径上的攻击者可以做同样的事（TLS 模式下记录层的完整性校验会拒绝）。</p>
 <h2 id="spec-7">7. 服务端接入流程与拒绝行为<a class="pl" href="#spec-7" aria-label="链接到此处">#</a></h2>
 <p>目标：认证失败时，表现得像一个不对外开放的普通服务——不演戏、不回页面，直接关闭。</p>
-<h3 id="spec-7-1-接入流程-server-go-handleconn-welcome-ad-26">7.1 接入流程（<code>server.go: handleConn / welcome / admit</code>）<a class="pl" href="#spec-7-1-接入流程-server-go-handleconn-welcome-ad-26" aria-label="链接到此处">#</a></h3>
+<h3 id="spec-7-1-接入流程-server-go-handleconn-welcome-ad-26">7.1 接入流程（<code>internal/runtime/server.go: handleConn / welcome / admit</code>）<a class="pl" href="#spec-7-1-接入流程-server-go-handleconn-welcome-ad-26" aria-label="链接到此处">#</a></h3>
 <div class="cb"><button class="cp" type="button">复制</button><pre><code>accept → [槽位检查] → [首字节探测: TLS(0x16) / NENC / GET / 明文] → [安全层 + 可选 WebSocket] → 读首帧 → 校验 Proof → 会话循环
 </code></pre></div>
 <ol>
@@ -1506,7 +1506,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <li>DNS：<code>dns</code> 是 DoH 端点列表；解析 A 记录、按 128 字节块填充、多个端点错峰赛跑、TTL 1 分钟–1 小时，失败回退系统解析器。详细行为见 8.1。</li>
 </ul>
 <h2 id="spec-9">9. SOCKS5 入口（客户端）<a class="pl" href="#spec-9" aria-label="链接到此处">#</a></h2>
-<p><code>client.go: SocksRequest</code>。只实现了最小子集：</p>
+<p><code>internal/runtime/client.go: SocksRequest</code>。只实现了最小子集：</p>
 <ol>
 <li>读 <code>VER NMETHODS METHODS…</code>：<code>VER</code> 必须为 5；<strong>不检查客户端提供的方法列表</strong>，一律回复 <code>05 00</code>（无认证）。</li>
 <li>读请求 <code>VER CMD RSV ATYP ADDR PORT</code>：<code>VER</code> 必须为 5；ATYP = 1（IPv4）、3（域名，长度 1～255）、4（IPv6）；其他 ATYP 回复 <code>05 08 …</code>（地址类型不支持）并断开。</li>
@@ -1521,7 +1521,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <blockquote>
 <p>本章是<strong>发送策略</strong>，不影响互通。参数均来自参考实现。</p>
 </blockquote>
-<h3 id="spec-10-1-合并调度器-merge-go-box-gate-36">10.1 合并调度器（<code>merge.go: Box / Gate</code>）<a class="pl" href="#spec-10-1-合并调度器-merge-go-box-gate-36" aria-label="链接到此处">#</a></h3>
+<h3 id="spec-10-1-合并调度器-merge-go-box-gate-36">10.1 合并调度器（<code>internal/protocol/merge.go: Box / Gate</code>）<a class="pl" href="#spec-10-1-合并调度器-merge-go-box-gate-36" aria-label="链接到此处">#</a></h3>
 <p>两个方向各有一个调度器，参数 <code>Pack</code>（目标帧大小，<code>send_pack</code>）、<code>Tail</code>（<code>send_tail</code>）、<code>Quiet</code>（<code>send_quiet</code>，毫秒）。<code>Box</code> 是一个字节块队列，<code>Bundle</code> 贪心地把队首起连续的块合并成一块，总长不超过 <code>Pack</code>，<strong>不拆分块</strong>。</p>
 <p><code>Feed(src)</code> 对到来的数据按 <code>Pack</code> 切成片放入 Box，然后：</p>
 <ol>
@@ -1530,7 +1530,7 @@ mac       = HMAC-SHA256( key = uuid_raw(16 字节),
 <li>否则启动 <strong>250 µs</strong>（<code>simmerTick</code>）的定时器；到期时：若已满则发出；若这段时间里<strong>又有新数据到来</strong>且已等待的轮数 &lt; <code>Quiet × 4</code>，则继续再等一轮；否则发出。（所以 <code>send_quiet = 4</code> 的含义是「只要还有新数据在紧跟着到来，最多持续合并 4 ms」。）</li>
 </ol>
 <p>「发出」= 反复 <code>Bundle</code> 直到 Box 清空，每次 <code>Bundle</code> 产生一个 DATA 帧，由 <code>emit</code> 写入隧道（<code>Tunnel.SendWire / SendWirePad</code>：长度头直接写进缓冲区预留的 2 字节里，一帧一次 <code>Write</code>）。</p>
-<h3 id="spec-10-2-前几个包的-伪装画像-persona-chameleon-go-per-37">10.2 前几个包的「伪装画像」（persona，<code>chameleon.go: personaPlan</code>）<a class="pl" href="#spec-10-2-前几个包的-伪装画像-persona-chameleon-go-per-37" aria-label="链接到此处">#</a></h3>
+<h3 id="spec-10-2-前几个包的-伪装画像-persona-chameleon-go-per-37">10.2 前几个包的「伪装画像」（persona，<code>internal/protocol/chameleon.go: personaPlan</code>）<a class="pl" href="#spec-10-2-前几个包的-伪装画像-persona-chameleon-go-per-37" aria-label="链接到此处">#</a></h3>
 <p>每个会话在每个方向上独立随机抽取一个「计划」：前 N 个包的目标大小 <code>t</code>。画像会根据<strong>这个会话承载的流量类型</strong>自适应，输入只有一个布尔提示 <code>inner</code>，不依赖任何速率、延迟或丢包测量：</p>
 <div class="cb"><button class="cp" type="button">复制</button><pre><code>inner = 目标端口 ∈ {443, 465, 563, 636, 853, 993, 995, 5223, 8443}   // 内层很可能是 TLS（tlsLike）
 
@@ -1623,7 +1623,7 @@ i = 0 且上行：  t = max(t, 首次发送的字节数)   // Proof + Hello 的�
 </ol>
 <h2 id="spec-12">12. 自适应整形与隧道寿命<a class="pl" href="#spec-12" aria-label="链接到此处">#</a></h2>
 <blockquote>
-<p>实现策略，不影响互通。<code>chameleon.go: personaPlan / lifespan</code>。</p>
+<p>实现策略，不影响互通。<code>internal/protocol/chameleon.go: personaPlan / lifespan</code>。</p>
 <p><strong>设计原则</strong>：不测速、不判断「变慢」。线路抖动、拥塞、对端负载都会让速率下降，要可靠地区分它们与限速需要大量判断，代价是性能与误判，所以参考实现<strong>没有任何基于速率、延迟或丢包反馈的控制器</strong>。自适应只体现在两处：<strong>按流量类型调整整形</strong>（10.2）与<strong>每条隧道随机寿命</strong>（本章）。两者都是前馈的，输入只有目标端口和随机数。</p>
 </blockquote>
 <h3 id="spec-12-1-每条隧道的随机寿命-45">12.1 每条隧道的随机寿命<a class="pl" href="#spec-12-1-每条隧道的随机寿命-45" aria-label="链接到此处">#</a></h3>
@@ -1731,57 +1731,57 @@ uses  = lowest + rand[0, max − lowest]              否则，max = pool_max_us
 <tr>
 <td><code>HelloVersion</code> / <code>CmdHug</code></td>
 <td>1 / 1</td>
-<td>wire.go</td>
+<td>internal/protocol/wire.go</td>
 </tr>
 <tr>
 <td>应答码 <code>RespCozy</code> / <code>RespOops</code></td>
 <td>0 / 2</td>
-<td>wire.go</td>
+<td>internal/protocol/wire.go</td>
 </tr>
 <tr>
 <td><code>FrameMax</code>（DATA 最大 body）</td>
 <td>65534 (<code>0xFFFE</code>)</td>
-<td>wire.go</td>
+<td>internal/protocol/wire.go</td>
 </tr>
 <tr>
 <td>PAD 标记</td>
 <td><code>0xFFFF</code>，之后 <code>pad_len(2)</code></td>
-<td>wire.go</td>
+<td>internal/protocol/wire.go</td>
 </tr>
 <tr>
 <td>首帧长度上限（首字节 &lt; 0x41）</td>
 <td>&lt; 0x4100 = 16640</td>
-<td>wire.go <code>letter</code></td>
+<td>internal/protocol/wire.go <code>letter</code></td>
 </tr>
 <tr>
 <td><code>ShapeCap</code>（客户端首帧计划上限）</td>
 <td>16382</td>
-<td>config.go</td>
+<td>internal/config/config.go</td>
 </tr>
 <tr>
 <td><code>PackCap</code>（服务端单次读取上限）</td>
 <td>65533</td>
-<td>config.go</td>
+<td>internal/config/config.go</td>
 </tr>
 <tr>
 <td><code>ProofSize</code></td>
 <td>56（8 + 16 + 32）</td>
-<td>proof.go</td>
+<td>internal/protocol/proof.go</td>
 </tr>
 <tr>
 <td><code>ProofWindow</code></td>
 <td>±30 s</td>
-<td>proof.go</td>
+<td>internal/protocol/proof.go</td>
 </tr>
 <tr>
 <td>Nonce 缓存保留 / 容量 / 清理间隔</td>
 <td>65 s / 262144 / 10 s</td>
-<td>proof.go</td>
+<td>internal/protocol/proof.go</td>
 </tr>
 <tr>
 <td>启动检查宽限</td>
 <td>1 s</td>
-<td>proof.go</td>
+<td>internal/protocol/proof.go</td>
 </tr>
 <tr>
 <td>导出器标签 / 长度</td>
@@ -1791,106 +1791,106 @@ uses  = lowest + rand[0, max − lowest]              否则，max = pool_max_us
 <tr>
 <td>拒绝后读取窗口 / 最多丢弃</td>
 <td>1 s / 4096 B</td>
-<td>server.go</td>
+<td>internal/runtime/server.go</td>
 </tr>
 <tr>
 <td>首帧 body 读超时</td>
 <td><code>min(handshake_timeout, 3 s)</code></td>
-<td>server.go</td>
+<td>internal/runtime/server.go</td>
 </tr>
 <tr>
 <td>服务端等 NAP（目标异常结束后）/ 客户端等 NAP（应用整个关闭后）</td>
 <td>5 s / <code>max(500 ms, 2 × 平均握手 RTT)</code>，上限 5 s</td>
-<td>server.go / client.go</td>
+<td>internal/runtime/server.go / internal/runtime/client.go</td>
 </tr>
 <tr>
 <td>半关闭后另一方向的滚动空闲超时 <code>half_close_timeout</code></td>
 <td>120 s</td>
-<td>config.go</td>
+<td>internal/config/config.go</td>
 </tr>
 <tr>
 <td>NUDP 魔术地址 / 端口</td>
 <td><code>nudp.nakis.arpa</code> / 0</td>
-<td>udp.go</td>
+<td>internal/runtime/udp.go</td>
 </tr>
 <tr>
 <td>tsumux 帧头 / 单帧 payload</td>
 <td>7 B / 16 KiB</td>
-<td>mux/frame.go</td>
+<td>internal/mux/frame.go</td>
 </tr>
 <tr>
 <td>tsumux 初始窗口 / 上限（可配）</td>
 <td>256 KiB / 16 MiB</td>
-<td>mux/config.go</td>
+<td>mux/internal/config/config.go</td>
 </tr>
 <tr>
 <td>UDP 数据报 / 每 host 流上限（客户端）</td>
 <td>16 KiB / 512</td>
-<td>udp.go</td>
+<td>internal/runtime/udp.go</td>
 </tr>
 <tr>
 <td>UDP 流空闲回收 <code>udp_idle_timeout</code>（检查周期 10 s）</td>
 <td>300 s</td>
-<td>config.go</td>
+<td>internal/config/config.go</td>
 </tr>
 <tr>
 <td>enc 时间窗 / PSK</td>
 <td>±120 s / UUID 16 B</td>
-<td>enc/enc.go</td>
+<td>internal/enc/enc.go</td>
 </tr><tr>
 <td>合并定时器 / 闲时判定</td>
 <td>250 µs / 40 µs</td>
-<td>merge.go</td>
+<td>internal/protocol/merge.go</td>
 </tr>
 <tr>
 <td>填充计时器</td>
 <td>2 ms</td>
-<td>chameleon.go</td>
+<td>internal/protocol/chameleon.go</td>
 </tr>
 <tr>
 <td>伪装画像最大包数</td>
 <td>8</td>
-<td>config.go</td>
+<td>internal/config/config.go</td>
 </tr>
 <tr>
 <td>DoH TTL 下限 / 上限 / 缓存 / 失败缓存</td>
 <td>60 s / 3600 s / 4096 / 5 s</td>
-<td>doh/doh.go</td>
+<td>internal/doh/doh.go</td>
 </tr>
 <tr>
 <td>DoH 查询超时 / 错峰</td>
 <td>5 s / 400 ms</td>
-<td>doh/doh.go</td>
+<td>internal/doh/doh.go</td>
 </tr>
 <tr>
 <td>服务端目标竞速：最多地址 / 错峰</td>
 <td>4 / 120 ms</td>
-<td>server.go</td>
+<td>internal/runtime/server.go</td>
 </tr>
 <tr>
 <td>客户端拨号：并发预连接上限 / 竞速错峰 / 抖动</td>
 <td>16 / 50 ms / 0–120 ms</td>
-<td>client.go</td>
+<td>internal/runtime/client.go</td>
 </tr>
 <tr>
 <td>隧道随机寿命：字节（对数均匀）</td>
 <td>8 MiB – 256 MiB</td>
-<td>chameleon.go</td>
+<td>internal/protocol/chameleon.go</td>
 </tr>
 <tr>
 <td>隧道随机寿命：会话数</td>
 <td>[ceil(<code>pool_max_uses</code> / 2), <code>pool_max_uses</code>]（0 = 不限）</td>
-<td>chameleon.go</td>
+<td>internal/protocol/chameleon.go</td>
 </tr>
 <tr>
 <td>内层 TLS 提示端口</td>
 <td>443 465 563 636 853 993 995 5223 8443</td>
-<td>chameleon.go</td>
+<td>internal/protocol/chameleon.go</td>
 </tr>
 <tr>
 <td>分享链接版本 <code>v</code></td>
 <td>2（仍接受 1）</td>
-<td>link.go</td>
+<td>internal/link/link.go</td>
 </tr>
 </tbody>
 </table></div>
@@ -1925,7 +1925,7 @@ uses  = lowest + rand[0, max − lowest]              否则，max = pool_max_us
 </ol>
 <h2 id="spec-16">16. 分享链接与订阅格式（客户端集成）<a class="pl" href="#spec-16" aria-label="链接到此处">#</a></h2>
 <blockquote>
-<p>本章是<strong>客户端 / 配置交换的互操作格式</strong>，不是线上协议。图形客户端用它导入节点，服务端脚本用它输出节点。参考实现：<code>link.go</code>（<code>FormatLink</code> / <code>ParseLink</code> / <code>ParseSubscription</code> / <code>EncodeSubscription</code>），命令行：<code>nakis link</code>、<code>nakis sub</code>、<code>nakis client -l</code>。</p>
+<p>本章是<strong>客户端 / 配置交换的互操作格式</strong>，不是线上协议。图形客户端用它导入节点，服务端脚本用它输出节点。参考实现：<code>internal/link/link.go</code>（<code>FormatLink</code> / <code>ParseLink</code> / <code>ParseSubscription</code> / <code>EncodeSubscription</code>），命令行：<code>nakis link</code>、<code>nakis sub</code>、<code>nakis client -l</code>。</p>
 </blockquote>
 <h3 id="spec-16-1-分享链接-51">16.1 分享链接<a class="pl" href="#spec-16-1-分享链接-51" aria-label="链接到此处">#</a></h3>
 <div class="cb"><button class="cp" type="button">复制</button><pre><code>link     = &quot;nakis://&quot; uuid &quot;@&quot; hostport [ &quot;?&quot; query ] [ &quot;#&quot; name ]

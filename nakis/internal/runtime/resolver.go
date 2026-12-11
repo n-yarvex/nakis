@@ -1,4 +1,4 @@
-package main
+package runtime
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/n-yarvex/nakis/doh"
+	"github.com/n-yarvex/nakis/internal/doh"
 )
 
 type lookup interface {

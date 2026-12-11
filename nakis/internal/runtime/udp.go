@@ -1,4 +1,4 @@
-package main
+package runtime
 
 import (
 	"bytes"
@@ -15,7 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/internal/mux"
+	"github.com/n-yarvex/nakis/internal/protocol"
 )
 
 const (
@@ -132,10 +133,10 @@ func randBelow(n int) int {
 	return int(v.Int64())
 }
 
-func sendWithPad(mc *Tunnel, payload []byte) error {
-	wire := GetBuf(Headroom + len(payload))
-	defer PutBuf(wire)
-	copy(wire[Headroom:], payload)
+func sendWithPad(mc *protocol.Tunnel, payload []byte) error {
+	wire := protocol.GetBuf(protocol.Headroom + len(payload))
+	defer protocol.PutBuf(wire)
+	copy(wire[protocol.Headroom:], payload)
 	return mc.SendWirePad(wire, 4+randBelow(udpPadMax))
 }
 
@@ -302,11 +303,11 @@ func (a *udpAssoc) send(dst udpAddr, data []byte) {
 	if err != nil {
 		return
 	}
-	p := GetBuf(2 + len(data))
+	p := protocol.GetBuf(2 + len(data))
 	binary.BigEndian.PutUint16(p, dst.port)
 	copy(p[2:], data)
 	err = f.st.WriteDatagram(p)
-	PutBuf(p)
+	protocol.PutBuf(p)
 	if err != nil {
 		a.drop(f)
 		return

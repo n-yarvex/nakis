@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"bytes"
@@ -14,14 +14,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/internal/mux"
+	"github.com/n-yarvex/nakis/internal/protocol"
 )
 
 const (
-	FrameCap   = BufMax - 2
-	PackCap    = FrameCap - 1
-	ShapeCap   = 16382
-	ShapeSlots = 8
+	FrameCap   = protocol.FrameCap
+	PackCap    = protocol.PackCap
+	ShapeCap   = protocol.ShapeCap
+	ShapeSlots = protocol.ShapeSlots
 )
 
 const (
@@ -54,6 +55,12 @@ func (s *Span) UnmarshalJSON(b []byte) error {
 
 func (s Span) MarshalJSON() ([]byte, error) {
 	return json.Marshal(time.Duration(s).String())
+}
+
+type ECHKey struct {
+	Config string `json:"config"`
+	Key    string `json:"key"`
+	Retry  bool   `json:"retry"`
 }
 
 type WSConfig struct {
@@ -91,7 +98,7 @@ func DefaultMux() MuxConfig {
 	}
 }
 
-func (m MuxConfig) native() mux.Config {
+func (m MuxConfig) Native() mux.Config {
 	return mux.Config{
 		InitialWindow: m.Window,
 		MaxWindow:     m.MaxWindow,
@@ -170,7 +177,7 @@ type ClientConfig struct {
 	TLSPins          []string  `json:"tls_pins"`
 	ECHConfig        string    `json:"ech_config"`
 
-	noWarm bool
+	NoWarm bool
 }
 
 type ServerConfig struct {
@@ -406,7 +413,7 @@ func (c *ClientConfig) Tidy() error {
 	if c.Server == "" {
 		return errors.New("server is required")
 	}
-	if _, err := ParseUUID(c.UUID); err != nil {
+	if _, err := protocol.ParseUUID(c.UUID); err != nil {
 		return fmt.Errorf("uuid: %w", err)
 	}
 	c.Transport = strings.ToLower(strings.TrimSpace(c.Transport))
@@ -505,7 +512,7 @@ func checkShape(plan [][2]int) error {
 }
 
 func (s *ServerConfig) Tidy() error {
-	if _, err := ParseUUID(s.UUID); err != nil {
+	if _, err := protocol.ParseUUID(s.UUID); err != nil {
 		return fmt.Errorf("uuid: %w", err)
 	}
 	s.Listen = FixListen(s.Listen)
@@ -555,3 +562,7 @@ func ParseLevel(name string) (slog.Level, error) {
 	}
 	return l, nil
 }
+
+func NormHost(h string) (string, error) { return normHost(h) }
+
+func NormServers(list string) (string, error) { return normServers(list) }

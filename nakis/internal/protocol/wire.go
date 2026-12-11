@@ -1,4 +1,4 @@
-package main
+package protocol
 
 import (
 	"bufio"
@@ -16,7 +16,13 @@ import (
 	"time"
 )
 
-const BufMax = 1 << 16
+const (
+	BufMax     = 1 << 16
+	FrameCap   = BufMax - 2
+	PackCap    = FrameCap - 1
+	ShapeCap   = 16382
+	ShapeSlots = 8
+)
 
 var tiers [17]sync.Pool
 
@@ -153,9 +159,9 @@ type Tunnel struct {
 	wMu sync.Mutex
 
 	moved  atomic.Int64
-	bind   []byte
-	sealed bool
-	life   lifespan
+	Bind   []byte
+	Sealed bool
+	Life   Life
 }
 
 func WrapTunnel(c net.Conn, b *Batcher) *Tunnel {
@@ -201,7 +207,7 @@ func (c *Tunnel) Moved() int64 { return c.moved.Load() }
 
 var longAgo = time.Unix(1, 0)
 
-func closeWrite(c net.Conn) {
+func CloseWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}
@@ -455,14 +461,14 @@ func (c *Tunnel) rawConn() net.Conn {
 	return c.Conn
 }
 
-type idleWatch struct {
+type IdleWatch struct {
 	c    net.Conn
 	done chan struct{}
 	dead atomic.Bool
 }
 
-func (c *Tunnel) Watch() *idleWatch {
-	w := &idleWatch{c: c.rawConn(), done: make(chan struct{})}
+func (c *Tunnel) Watch() *IdleWatch {
+	w := &IdleWatch{c: c.rawConn(), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		var one [1]byte
@@ -473,9 +479,9 @@ func (c *Tunnel) Watch() *idleWatch {
 	return w
 }
 
-func (w *idleWatch) Dead() bool { return w.dead.Load() }
+func (w *IdleWatch) Dead() bool { return w.dead.Load() }
 
-func (w *idleWatch) Stop() bool {
+func (w *IdleWatch) Stop() bool {
 	_ = w.c.SetReadDeadline(time.Unix(1, 0))
 	<-w.done
 	_ = w.c.SetReadDeadline(time.Time{})
@@ -503,3 +509,5 @@ func Congestion(name string, warn func(error)) func(network, address string, c s
 		return nil
 	}
 }
+
+func (c *Tunnel) Reader() io.Reader { return c.rd }

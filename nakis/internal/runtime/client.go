@@ -1,4 +1,4 @@
-package main
+package runtime
 
 import (
 	"context"
@@ -17,9 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/n-yarvex/nakis/enc"
-	"github.com/n-yarvex/nakis/mux"
-	"github.com/n-yarvex/nakis/ws"
+	"github.com/n-yarvex/nakis/internal/config"
+	"github.com/n-yarvex/nakis/internal/enc"
+	"github.com/n-yarvex/nakis/internal/mux"
+	"github.com/n-yarvex/nakis/internal/protocol"
+	"github.com/n-yarvex/nakis/internal/secure"
+	"github.com/n-yarvex/nakis/internal/ws"
 )
 
 type tuning struct {
@@ -28,10 +31,10 @@ type tuning struct {
 }
 
 type Kitten struct {
-	cfg     ClientConfig
+	cfg     config.ClientConfig
 	scout   *scout
 	pool    *purrPool
-	plan    []Range
+	plan    []protocol.Range
 	logger  *slog.Logger
 	mainMux *muxLink
 	udpMux  *muxLink
@@ -131,20 +134,20 @@ func (k *Kitten) abortSessions() {
 	}
 }
 
-func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
-	id, err := ParseUUID(cfg.UUID)
+func NewKitten(cfg config.ClientConfig, logger *slog.Logger) (*Kitten, error) {
+	id, err := protocol.ParseUUID(cfg.UUID)
 	if err != nil {
 		return nil, err
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if cfg.Transport != TransTCP {
-		cfg.noWarm = true
+	if cfg.Transport != config.TransTCP {
+		cfg.NoWarm = true
 	}
 	var tlsCfg *tls.Config
 	if cfg.TLS {
-		tlsCfg, err = TLSClientConfig(ClientOptions{
+		tlsCfg, err = secure.TLSClientConfig(secure.ClientOptions{
 			ServerName: cfg.SNI,
 			Pins:       cfg.TLSPins,
 			ECHConfig:  cfg.ECHConfig,
@@ -154,7 +157,7 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 		}
 	}
 	var encClient *enc.Client
-	if cfg.Security == SecEnc {
+	if cfg.Security == config.SecEnc {
 		if encClient, err = enc.ClientFor(id); err != nil {
 			return nil, err
 		}
@@ -177,7 +180,7 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 	mid := k.tuneMid
 	k.tuneNow.Store(&mid)
 	for _, r := range cfg.ShapeUp {
-		k.plan = append(k.plan, Range{Min: r[0], Max: r[1]})
+		k.plan = append(k.plan, protocol.Range{Min: r[0], Max: r[1]})
 	}
 	k.pool = newPurrPool(cfg.PoolHi, cfg.PoolMaxAge.D(), cfg.PoolMaxUses)
 
@@ -192,14 +195,14 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 		security:  cfg.Security,
 		wsPath:    cfg.WS.Path,
 		wsHost:    cfg.WS.Host,
-		muxCfg:    cfg.Mux.native(),
+		muxCfg:    cfg.Mux.Native(),
 		spare:     k.stash,
 		book:      map[string]*scoreCard{},
 	}
 	s.dialer = net.Dialer{
 		Timeout:   cfg.DialTimeout.D(),
 		KeepAlive: cfg.Keepalive.D(),
-		Control: Congestion(cfg.Congestion, func(err error) {
+		Control: protocol.Congestion(cfg.Congestion, func(err error) {
 			logger.Warn("couldn't switch the congestion control, carrying on with the system default", "wanted", cfg.Congestion, "err", err)
 		}),
 	}
@@ -212,7 +215,7 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 		s.servers = append(s.servers, hostPort{host, port})
 	}
 	k.scout = s
-	if cfg.Transport != TransTCP {
+	if cfg.Transport != config.TransTCP {
 		k.mainMux = newMuxLink(k)
 		k.udpMux = k.mainMux
 	} else {
@@ -243,7 +246,7 @@ func (k *Kitten) hintOnce(err error) {
 	}
 }
 
-func (k *Kitten) stash(mc *Tunnel) {
+func (k *Kitten) stash(mc *protocol.Tunnel) {
 	k.pool.put(mc, 0)
 }
 
@@ -358,7 +361,7 @@ func (k *Kitten) spawn() {
 }
 
 func (k *Kitten) topUp() {
-	if k.cfg.noWarm {
+	if k.cfg.NoWarm {
 		return
 	}
 	idle := k.pool.size()
@@ -498,14 +501,14 @@ func (k *Kitten) drainWindow() time.Duration {
 }
 
 func (k *Kitten) fresh(pc *purrConn) *purrConn {
-	if !pc.mc.life.drawn() {
-		pc.mc.life = newLife(k.cfg.PoolMaxUses)
+	if !pc.mc.Life.Drawn() {
+		pc.mc.Life = protocol.NewLife(k.cfg.PoolMaxUses)
 	}
 	return pc
 }
 
 func (k *Kitten) dialTCP(ctx context.Context, host string, port uint16) (*purrConn, error) {
-	hello, err := HelloBytes(host, port)
+	hello, err := protocol.HelloBytes(host, port)
 	if err != nil {
 		return nil, err
 	}
@@ -514,19 +517,19 @@ func (k *Kitten) dialTCP(ctx context.Context, host string, port uint16) (*purrCo
 		return nil, err
 	}
 	pc.first = hello
-	pc.inner = tlsLike(strconv.Itoa(int(port)))
-	if !pc.mc.sealed {
-		pc.first = append(MakeProof(k.scout.id, pc.mc.bind), hello...)
-		pc.mc.sealed = true
+	pc.inner = protocol.TLSLike(strconv.Itoa(int(port)))
+	if !pc.mc.Sealed {
+		pc.first = append(protocol.MakeProof(k.scout.id, pc.mc.Bind), hello...)
+		pc.mc.Sealed = true
 	}
 	return pc, nil
 }
 
-func (k *Kitten) flight(first int, inner bool) (plan []Range, pad bool, fill time.Duration) {
+func (k *Kitten) flight(first int, inner bool) (plan []protocol.Range, pad bool, fill time.Duration) {
 	if len(k.plan) == 0 {
-		return personaPlan(true, inner, first), true, personaFill
+		return protocol.PersonaPlan(true, inner, first), true, protocol.PersonaFill
 	}
-	plan = append([]Range(nil), k.plan...)
+	plan = append([]protocol.Range(nil), k.plan...)
 	plan[0].Min = max(plan[0].Min, first)
 	plan[0].Max = max(plan[0].Max, plan[0].Min)
 	return plan, false, k.cfg.ShapeWait.D()
@@ -615,7 +618,7 @@ func (k *Kitten) handleSocks(parent context.Context, app net.Conn, ref *sessionR
 	k.used++
 	k.mu.Unlock()
 
-	if k.cfg.Transport != TransTCP {
+	if k.cfg.Transport != config.TransTCP {
 		k.serveMuxTCP(ctx, app, ref, host, port, target)
 		return
 	}
@@ -648,8 +651,8 @@ type purrPool struct {
 }
 
 type purrItem struct {
-	mc      *Tunnel
-	watch   *idleWatch
+	mc      *protocol.Tunnel
+	watch   *protocol.IdleWatch
 	expires time.Time
 	uses    int
 }
@@ -658,8 +661,8 @@ func newPurrPool(maxSize int, maxAge time.Duration, maxUses int) *purrPool {
 	return &purrPool{maxSize: maxSize, maxAge: maxAge, maxUses: maxUses}
 }
 
-func (p *purrPool) take() (*Tunnel, int, bool) {
-	var stale []*Tunnel
+func (p *purrPool) take() (*protocol.Tunnel, int, bool) {
+	var stale []*protocol.Tunnel
 	defer func() {
 		for _, mc := range stale {
 			_ = mc.Close()
@@ -679,7 +682,7 @@ func (p *purrPool) take() (*Tunnel, int, bool) {
 	return nil, 0, false
 }
 
-func (p *purrPool) put(mc *Tunnel, uses int) {
+func (p *purrPool) put(mc *protocol.Tunnel, uses int) {
 	if p.maxUses > 0 && uses >= p.maxUses {
 		_ = mc.Close()
 		return
@@ -695,7 +698,7 @@ func (p *purrPool) put(mc *Tunnel, uses int) {
 }
 
 func (p *purrPool) sweep() {
-	var stale []*Tunnel
+	var stale []*protocol.Tunnel
 	p.mu.Lock()
 	now := time.Now()
 	keep := p.idle[:0]
@@ -732,7 +735,7 @@ func (p *purrPool) closeAll() {
 }
 
 type purrConn struct {
-	mc      *Tunnel
+	mc      *protocol.Tunnel
 	home    *purrPool
 	uses    int
 	first   []byte
@@ -743,7 +746,7 @@ type purrConn struct {
 }
 
 func (p *purrConn) release() {
-	if p.broken.Load() || !p.napSent.Load() || !p.napSeen.Load() || p.mc.Dirty() || p.mc.life.spent(p.uses, p.mc.Moved()) {
+	if p.broken.Load() || !p.napSent.Load() || !p.napSeen.Load() || p.mc.Dirty() || p.mc.Life.Spent(p.uses, p.mc.Moved()) {
 		_ = p.mc.Close()
 		return
 	}
@@ -787,7 +790,7 @@ type scout struct {
 	wsPath    string
 	wsHost    string
 	muxCfg    mux.Config
-	spare     func(*Tunnel)
+	spare     func(*protocol.Tunnel)
 
 	bookMu sync.Mutex
 	book   map[string]*scoreCard
@@ -881,12 +884,12 @@ func (s *scout) candidates(ctx context.Context) ([]string, error) {
 	return addrs, nil
 }
 
-func (s *scout) link(ctx context.Context, raw net.Conn) (*Tunnel, error) {
+func (s *scout) link(ctx context.Context, raw net.Conn) (*protocol.Tunnel, error) {
 	switch s.transport {
-	case TransWS:
+	case config.TransWS:
 		return s.wsLink(ctx, raw)
-	case TransNUDP:
-		if s.security == SecEnc {
+	case config.TransNUDP:
+		if s.security == config.SecEnc {
 			if _, err := raw.Write([]byte("NENC")); err != nil {
 				return nil, err
 			}
@@ -894,7 +897,7 @@ func (s *scout) link(ctx context.Context, raw net.Conn) (*Tunnel, error) {
 			if err != nil {
 				return nil, fmt.Errorf("enc: %w", err)
 			}
-			return WrapTunnel(sc, nil), nil
+			return protocol.WrapTunnel(sc, nil), nil
 		}
 		return s.secure(ctx, raw)
 	default:
@@ -902,10 +905,10 @@ func (s *scout) link(ctx context.Context, raw net.Conn) (*Tunnel, error) {
 	}
 }
 
-func (s *scout) wsLink(ctx context.Context, raw net.Conn) (*Tunnel, error) {
+func (s *scout) wsLink(ctx context.Context, raw net.Conn) (*protocol.Tunnel, error) {
 	var bind []byte
 	if s.tlsCfg != nil {
-		b := NewBatcher(raw)
+		b := protocol.NewBatcher(raw)
 		tc := tls.Client(b, s.tlsCfg)
 		hctx, cancel := context.WithTimeout(ctx, s.handshake)
 		err := tc.HandshakeContext(hctx)
@@ -924,16 +927,16 @@ func (s *scout) wsLink(ctx context.Context, raw net.Conn) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	mc := WrapTunnel(wc, nil)
-	mc.bind = bind
+	mc := protocol.WrapTunnel(wc, nil)
+	mc.Bind = bind
 	return mc, nil
 }
 
-func (s *scout) secure(ctx context.Context, raw net.Conn) (*Tunnel, error) {
+func (s *scout) secure(ctx context.Context, raw net.Conn) (*protocol.Tunnel, error) {
 	if s.tlsCfg == nil {
-		return WrapTunnel(raw, nil), nil
+		return protocol.WrapTunnel(raw, nil), nil
 	}
-	b := NewBatcher(raw)
+	b := protocol.NewBatcher(raw)
 	tc := tls.Client(b, s.tlsCfg)
 	hctx, cancel := context.WithTimeout(ctx, s.handshake)
 	err := tc.HandshakeContext(hctx)
@@ -946,12 +949,12 @@ func (s *scout) secure(ctx context.Context, raw net.Conn) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	mc := WrapTunnel(tc, b)
-	mc.bind = bind
+	mc := protocol.WrapTunnel(tc, b)
+	mc.Bind = bind
 	return mc, nil
 }
 
-func (s *scout) dialTo(ctx context.Context, addr string) (*Tunnel, error) {
+func (s *scout) dialTo(ctx context.Context, addr string) (*protocol.Tunnel, error) {
 	start := time.Now()
 	raw, err := s.dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -974,7 +977,7 @@ func (s *scout) dialTo(ctx context.Context, addr string) (*Tunnel, error) {
 	return mc, nil
 }
 
-func (s *scout) dialOne(ctx context.Context) (*Tunnel, error) {
+func (s *scout) dialOne(ctx context.Context) (*protocol.Tunnel, error) {
 	addrs, err := s.candidates(ctx)
 	if err != nil {
 		return nil, err
@@ -991,11 +994,11 @@ func (s *scout) dialOne(ctx context.Context) (*Tunnel, error) {
 }
 
 type raceResult struct {
-	mc  *Tunnel
+	mc  *protocol.Tunnel
 	err error
 }
 
-func (s *scout) race(ctx context.Context, width int) (*Tunnel, error) {
+func (s *scout) race(ctx context.Context, width int) (*protocol.Tunnel, error) {
 	addrs, err := s.candidates(ctx)
 	if err != nil {
 		return nil, err
@@ -1067,7 +1070,7 @@ type shuttleRun struct {
 	app    net.Conn
 	pc     *purrConn
 	target string
-	gate   *Gate
+	gate   *protocol.Gate
 
 	downDone atomic.Bool
 	appDead  atomic.Bool
@@ -1081,11 +1084,11 @@ type shuttleRun struct {
 func (k *Kitten) shuttle(app net.Conn, pc *purrConn, target string) {
 	s := &shuttleRun{cli: k, app: app, pc: pc, target: target, half: k.cfg.HalfCloseTimeout.D()}
 	plan, pad, fill := k.flight(len(pc.first), pc.inner)
-	s.gate = NewGate(GateOptions{
+	s.gate = protocol.NewGate(protocol.GateOptions{
 		Pack:  k.cfg.SendPack,
 		Tail:  k.cfg.SendTail,
 		Quiet: k.cfg.SendQuiet,
-		Head:  Headroom,
+		Head:  protocol.Headroom,
 		Plan:  plan,
 		Pad:   pad,
 		Fill:  fill,
@@ -1167,7 +1170,7 @@ func (s *shuttleRun) downstream() {
 
 	if err := mc.ReadReply(); err != nil {
 		s.pc.broken.Store(true)
-		var mew *MewError
+		var mew *protocol.MewError
 		if errors.As(err, &mew) {
 			s.cli.logger.Warn("the server wouldn't connect to "+s.target, "err", err)
 		} else {
@@ -1178,16 +1181,16 @@ func (s *shuttleRun) downstream() {
 	}
 	if rest := mc.TakePending(); rest != nil {
 		s.deliver(rest)
-		PutBuf(rest)
+		protocol.PutBuf(rest)
 	}
 	for {
 		s.armTunnel()
 		p, err := mc.ReadFrame()
 		if err != nil {
-			if errors.Is(err, ErrNap) {
+			if errors.Is(err, protocol.ErrNap) {
 				s.pc.napSeen.Store(true)
 				if !s.appDead.Load() {
-					closeWrite(s.app)
+					protocol.CloseWrite(s.app)
 					s.armApp()
 				}
 			} else {
@@ -1196,14 +1199,14 @@ func (s *shuttleRun) downstream() {
 			return
 		}
 		s.deliver(p)
-		PutBuf(p)
+		protocol.PutBuf(p)
 	}
 }
 
 func (s *shuttleRun) upstream() {
 	defer s.wg.Done()
-	buf := GetBuf(PackCap)
-	defer PutBuf(buf)
+	buf := protocol.GetBuf(config.PackCap)
+	defer protocol.PutBuf(buf)
 
 	s.gate.Feed(s.pc.first)
 	for {
