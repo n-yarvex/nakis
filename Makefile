@@ -10,7 +10,7 @@ ROOT_DIR  := $(abspath .)
 
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: all build release clean install
+.PHONY: all build test vet release clean install
 
 all: build
 
@@ -21,6 +21,14 @@ build:
 		-ldflags "$(LDFLAGS)" \
 		-o "$(ROOT_DIR)/$(BIN_DIR)/$(NAME)" \
 		.
+
+.PHONY: test vet
+
+test:
+	$(GO) test -C "$(SRC_DIR)" -timeout 60s ./...
+
+vet:
+	$(GO) vet -C "$(SRC_DIR)" ./...
 
 release:
 	@mkdir -p "$(ROOT_DIR)/$(BIN_DIR)"

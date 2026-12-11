@@ -17,7 +17,7 @@ import (
 
 const (
 	linkScheme  = "nakis://"
-	linkVersion = 1
+	linkVersion = 2
 )
 
 type Node struct {
@@ -25,7 +25,7 @@ type Node struct {
 	Config ClientConfig
 }
 
-var linkKeys = []string{"v", "tls", "sni", "pin", "ech", "alt", "shape", "race", "pool", "uses", "age", "ka", "cc", "pack", "tail", "quiet", "wait"}
+var linkKeys = []string{"v", "tr", "sec", "path", "host", "tls", "sni", "pin", "ech", "alt", "shape", "race", "pool", "uses", "age", "ka", "cc", "pack", "tail", "quiet", "wait", "mw", "mx", "mb", "md", "ma", "mg", "mk", "mp", "ms", "mt", "mr"}
 
 func escapeValue(s string) string {
 	s = url.QueryEscape(s)
@@ -85,9 +85,21 @@ func FormatLink(c ClientConfig, name string) (string, error) {
 	}
 	def := DefaultClient()
 	q := map[string]string{}
-	if !c.TLS {
+	if c.Transport != def.Transport {
+		q["tr"] = c.Transport
+	}
+	if c.Security != def.Security {
+		q["sec"] = c.Security
+	}
+	if c.WS.Path != def.WS.Path {
+		q["path"] = c.WS.Path
+	}
+	if c.WS.Host != "" {
+		q["host"] = c.WS.Host
+	}
+	if !c.TLS && c.Security != SecEnc {
 		q["tls"] = "0"
-	} else {
+	} else if c.TLS {
 		if sni != "" {
 			q["sni"] = sni
 		}
@@ -138,6 +150,17 @@ func FormatLink(c ClientConfig, name string) (string, error) {
 	if c.Congestion != "" {
 		q["cc"] = c.Congestion
 	}
+	num("mw", c.Mux.Window, def.Mux.Window)
+	num("mx", c.Mux.MaxWindow, def.Mux.MaxWindow)
+	num("mb", c.Mux.Batch, def.Mux.Batch)
+	num("md", c.Mux.DgramQueue, def.Mux.DgramQueue)
+	num("ma", c.Mux.AcceptBacklog, def.Mux.AcceptBacklog)
+	num("mg", c.Mux.DgramBacklog, def.Mux.DgramBacklog)
+	dur("mk", c.Mux.Keepalive, def.Mux.Keepalive)
+	dur("mp", c.Mux.ProbeAfter, def.Mux.ProbeAfter)
+	dur("ms", c.Mux.SilentPing, def.Mux.SilentPing)
+	dur("mt", c.Mux.PongTimeout, def.Mux.PongTimeout)
+	dur("mr", c.Mux.RetireAfter, def.Mux.RetireAfter)
 
 	var b strings.Builder
 	b.WriteString(linkScheme)
@@ -199,6 +222,21 @@ func ParseLink(link string) (Node, error) {
 
 	c := DefaultClient()
 	c.UUID = u.User.Username()
+	if tr := q.Get("tr"); tr != "" {
+		c.Transport = strings.ToLower(tr)
+	}
+	if sec := q.Get("sec"); sec != "" {
+		c.Security = strings.ToLower(sec)
+		if c.Security == SecEnc {
+			c.TLS = false
+		}
+	}
+	if path := q.Get("path"); path != "" {
+		c.WS.Path = path
+	}
+	if host := q.Get("host"); host != "" {
+		c.WS.Host = host
+	}
 	c.Server = net.JoinHostPort(u.Hostname(), u.Port())
 	if alt := q.Get("alt"); alt != "" {
 		c.Server += "," + alt
@@ -258,7 +296,11 @@ func ParseLink(link string) (Node, error) {
 	for _, step := range []error{
 		intOf("race", &c.RaceCount), intOf("uses", &c.PoolMaxUses), intOf("pack", &c.SendPack),
 		intOf("tail", &c.SendTail), intOf("quiet", &c.SendQuiet),
+		intOf("mw", &c.Mux.Window), intOf("mx", &c.Mux.MaxWindow), intOf("mb", &c.Mux.Batch),
+		intOf("md", &c.Mux.DgramQueue), intOf("ma", &c.Mux.AcceptBacklog), intOf("mg", &c.Mux.DgramBacklog),
 		durOf("age", &c.PoolMaxAge), durOf("ka", &c.Keepalive), durOf("wait", &c.ShapeWait),
+		durOf("mk", &c.Mux.Keepalive), durOf("mp", &c.Mux.ProbeAfter), durOf("ms", &c.Mux.SilentPing),
+		durOf("mt", &c.Mux.PongTimeout), durOf("mr", &c.Mux.RetireAfter),
 	} {
 		if step != nil {
 			return n, step

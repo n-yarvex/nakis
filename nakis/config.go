@@ -8,10 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/n-yarvex/nakis/mux"
 )
 
 const (
@@ -19,6 +22,17 @@ const (
 	PackCap    = FrameCap - 1
 	ShapeCap   = 16382
 	ShapeSlots = 8
+)
+
+const (
+	TransTCP  = "tcp"
+	TransWS   = "ws"
+	TransNUDP = "nudp"
+)
+
+const (
+	SecTLS = "tls"
+	SecEnc = "enc"
 )
 
 type Span time.Duration
@@ -42,66 +56,159 @@ func (s Span) MarshalJSON() ([]byte, error) {
 	return json.Marshal(time.Duration(s).String())
 }
 
+type WSConfig struct {
+	Path string `json:"path"`
+	Host string `json:"host"`
+}
+
+type MuxConfig struct {
+	Window        int  `json:"window"`
+	MaxWindow     int  `json:"max_window"`
+	Batch         int  `json:"batch"`
+	DgramQueue    int  `json:"datagram_queue"`
+	AcceptBacklog int  `json:"accept_backlog"`
+	DgramBacklog  int  `json:"datagram_backlog"`
+	Keepalive     Span `json:"keepalive"`
+	ProbeAfter    Span `json:"probe_after"`
+	SilentPing    Span `json:"silent_ping"`
+	PongTimeout   Span `json:"pong_timeout"`
+	RetireAfter   Span `json:"retire_after"`
+}
+
+func DefaultMux() MuxConfig {
+	return MuxConfig{
+		Window:        256 << 10,
+		MaxWindow:     16 << 20,
+		Batch:         64 << 10,
+		DgramQueue:    64 << 10,
+		AcceptBacklog: 256,
+		DgramBacklog:  128,
+		Keepalive:     Span(10 * time.Second),
+		ProbeAfter:    Span(10 * time.Second),
+		SilentPing:    Span(2 * time.Minute),
+		PongTimeout:   Span(30 * time.Second),
+		RetireAfter:   Span(time.Minute),
+	}
+}
+
+func (m MuxConfig) native() mux.Config {
+	return mux.Config{
+		InitialWindow: m.Window,
+		MaxWindow:     m.MaxWindow,
+		BatchSize:     m.Batch,
+		DgramQueue:    m.DgramQueue,
+		AcceptBacklog: m.AcceptBacklog,
+		DgramBacklog:  m.DgramBacklog,
+		TickMin:       m.Keepalive.D(),
+		ProbeAfter:    m.ProbeAfter.D(),
+		SilentPing:    m.SilentPing.D(),
+		PongTimeout:   m.PongTimeout.D(),
+		RetireAfter:   m.RetireAfter.D(),
+	}
+}
+
+func (m *MuxConfig) tidy() {
+	d := DefaultMux()
+	if m.Window < 16<<10 {
+		m.Window = d.Window
+	}
+	if m.MaxWindow < m.Window {
+		m.MaxWindow = max(d.MaxWindow, m.Window)
+	}
+	if m.Batch < 4<<10 {
+		m.Batch = d.Batch
+	}
+	if m.DgramQueue < 4<<10 {
+		m.DgramQueue = d.DgramQueue
+	}
+	if m.AcceptBacklog < 1 {
+		m.AcceptBacklog = d.AcceptBacklog
+	}
+	if m.DgramBacklog < 1 {
+		m.DgramBacklog = d.DgramBacklog
+	}
+	positive(&m.Keepalive, d.Keepalive.D())
+	positive(&m.ProbeAfter, d.ProbeAfter.D())
+	positive(&m.SilentPing, d.SilentPing.D())
+	positive(&m.PongTimeout, d.PongTimeout.D())
+	positive(&m.RetireAfter, d.RetireAfter.D())
+	m.Window = min(m.Window, 1<<30)
+	m.MaxWindow = min(m.MaxWindow, 4<<30)
+	m.Batch = min(m.Batch, 1<<20)
+	m.DgramQueue = min(m.DgramQueue, 16<<20)
+	m.AcceptBacklog = min(m.AcceptBacklog, 1<<16)
+	m.DgramBacklog = min(m.DgramBacklog, 1<<16)
+}
+
 type ClientConfig struct {
-	Listen           string   `json:"listen"`
-	Server           string   `json:"server"`
-	UUID             string   `json:"uuid"`
-	RaceCount        int      `json:"race_count"`
-	DialTimeout      Span     `json:"dial_timeout"`
-	HandshakeTimeout Span     `json:"handshake_timeout"`
-	PoolLo           int      `json:"pool_lo"`
-	PoolHi           int      `json:"pool_hi"`
-	PoolMaxAge       Span     `json:"pool_max_age"`
-	PoolMaxUses      int      `json:"pool_max_uses"`
-	Keepalive        Span     `json:"keepalive"`
-	LogLevel         string   `json:"log_level"`
-	Congestion       string   `json:"congestion"`
-	SendPack         int      `json:"send_pack"`
-	SendTail         int      `json:"send_tail"`
-	SendQuiet        int      `json:"send_quiet"`
-	ShapeUp          [][2]int `json:"shape_up"`
-	ShapeWait        Span     `json:"shape_wait"`
-	HalfCloseTimeout Span     `json:"half_close_timeout"`
-	UDPJitter        Span     `json:"udp_jitter"`
-	TLS              bool     `json:"tls"`
-	SNI              string   `json:"sni"`
-	TLSPins          []string `json:"tls_pins"`
-	ECHConfig        string   `json:"ech_config"`
+	Listen           string    `json:"listen"`
+	Server           string    `json:"server"`
+	UUID             string    `json:"uuid"`
+	Transport        string    `json:"transport"`
+	Security         string    `json:"security"`
+	WS               WSConfig  `json:"ws"`
+	Mux              MuxConfig `json:"mux"`
+	DNS              []string  `json:"dns"`
+	RaceCount        int       `json:"race_count"`
+	DialTimeout      Span      `json:"dial_timeout"`
+	HandshakeTimeout Span      `json:"handshake_timeout"`
+	PoolLo           int       `json:"pool_lo"`
+	PoolHi           int       `json:"pool_hi"`
+	PoolMaxAge       Span      `json:"pool_max_age"`
+	PoolMaxUses      int       `json:"pool_max_uses"`
+	Keepalive        Span      `json:"keepalive"`
+	LogLevel         string    `json:"log_level"`
+	Congestion       string    `json:"congestion"`
+	SendPack         int       `json:"send_pack"`
+	SendTail         int       `json:"send_tail"`
+	SendQuiet        int       `json:"send_quiet"`
+	ShapeUp          [][2]int  `json:"shape_up"`
+	ShapeWait        Span      `json:"shape_wait"`
+	HalfCloseTimeout Span      `json:"half_close_timeout"`
+	TLS              bool      `json:"tls"`
+	SNI              string    `json:"sni"`
+	TLSPins          []string  `json:"tls_pins"`
+	ECHConfig        string    `json:"ech_config"`
 
 	noWarm bool
 }
 
 type ServerConfig struct {
-	Listen           string   `json:"listen"`
-	UUID             string   `json:"uuid"`
-	DNS              []string `json:"dns"`
-	DialTimeout      Span     `json:"dial_timeout"`
-	HandshakeTimeout Span     `json:"handshake_timeout"`
-	IdleTimeout      Span     `json:"idle_timeout"`
-	ShutdownTimeout  Span     `json:"shutdown_timeout"`
-	HalfCloseTimeout Span     `json:"half_close_timeout"`
-	UDP              bool     `json:"udp"`
-	UDPIdleTimeout   Span     `json:"udp_idle_timeout"`
-	UDPJitter        Span     `json:"udp_jitter"`
-	Congestion       string   `json:"congestion"`
-	SendPack         int      `json:"send_pack"`
-	SendTail         int      `json:"send_tail"`
-	SendQuiet        int      `json:"send_quiet"`
-	MergePack        int      `json:"merge_pack"`
-	MaxQueue         int      `json:"max_queue"`
-	MaxConns         int      `json:"max_conns"`
-	AllowPrivate     bool     `json:"allow_private"`
-	Keepalive        Span     `json:"keepalive"`
-	LogLevel         string   `json:"log_level"`
-	TLS              bool     `json:"tls"`
-	TLSCert          string   `json:"tls_cert"`
-	TLSKey           string   `json:"tls_key"`
-	ECHKeys          []ECHKey `json:"ech_keys"`
+	Listen           string    `json:"listen"`
+	UUID             string    `json:"uuid"`
+	WS               WSConfig  `json:"ws"`
+	Mux              MuxConfig `json:"mux"`
+	DNS              []string  `json:"dns"`
+	DialTimeout      Span      `json:"dial_timeout"`
+	HandshakeTimeout Span      `json:"handshake_timeout"`
+	IdleTimeout      Span      `json:"idle_timeout"`
+	ShutdownTimeout  Span      `json:"shutdown_timeout"`
+	HalfCloseTimeout Span      `json:"half_close_timeout"`
+	UDP              bool      `json:"udp"`
+	UDPIdleTimeout   Span      `json:"udp_idle_timeout"`
+	Congestion       string    `json:"congestion"`
+	SendPack         int       `json:"send_pack"`
+	SendTail         int       `json:"send_tail"`
+	SendQuiet        int       `json:"send_quiet"`
+	MergePack        int       `json:"merge_pack"`
+	MaxQueue         int       `json:"max_queue"`
+	MaxConns         int       `json:"max_conns"`
+	AllowPrivate     bool      `json:"allow_private"`
+	Keepalive        Span      `json:"keepalive"`
+	LogLevel         string    `json:"log_level"`
+	TLS              bool      `json:"tls"`
+	TLSCert          string    `json:"tls_cert"`
+	TLSKey           string    `json:"tls_key"`
+	ECHKeys          []ECHKey  `json:"ech_keys"`
 }
 
 func DefaultClient() ClientConfig {
 	return ClientConfig{
 		Listen:           "127.0.0.1:1080",
+		Transport:        TransTCP,
+		Security:         SecTLS,
+		WS:               WSConfig{Path: "/nakis"},
+		Mux:              DefaultMux(),
 		RaceCount:        3,
 		DialTimeout:      Span(8 * time.Second),
 		HandshakeTimeout: Span(10 * time.Second),
@@ -116,7 +223,6 @@ func DefaultClient() ClientConfig {
 		SendQuiet:        4,
 		ShapeWait:        Span(20 * time.Millisecond),
 		HalfCloseTimeout: Span(120 * time.Second),
-		UDPJitter:        Span(8 * time.Millisecond),
 		TLS:              true,
 	}
 }
@@ -124,6 +230,8 @@ func DefaultClient() ClientConfig {
 func DefaultServer() ServerConfig {
 	return ServerConfig{
 		Listen:           "0.0.0.0:8443",
+		WS:               WSConfig{Path: "/nakis"},
+		Mux:              DefaultMux(),
 		DialTimeout:      Span(5 * time.Second),
 		HandshakeTimeout: Span(10 * time.Second),
 		IdleTimeout:      Span(120 * time.Second),
@@ -131,7 +239,6 @@ func DefaultServer() ServerConfig {
 		HalfCloseTimeout: Span(120 * time.Second),
 		UDP:              true,
 		UDPIdleTimeout:   Span(300 * time.Second),
-		UDPJitter:        Span(8 * time.Millisecond),
 		Keepalive:        Span(15 * time.Second),
 		LogLevel:         "info",
 		MaxConns:         4096,
@@ -262,12 +369,73 @@ func normServers(list string) (string, error) {
 	return strings.Join(out, ","), nil
 }
 
+func tidyWS(w *WSConfig) error {
+	if w.Path == "" {
+		w.Path = "/nakis"
+	}
+	if !strings.HasPrefix(w.Path, "/") || strings.ContainsAny(w.Path, " \t\r\n?#") {
+		return fmt.Errorf("ws.path %q must be a clean absolute path", w.Path)
+	}
+	if w.Host != "" {
+		h, err := normHost(w.Host)
+		if err != nil {
+			return fmt.Errorf("ws.host: %w", err)
+		}
+		w.Host = h
+	}
+	return nil
+}
+
+func tidyDNS(list []string) ([]string, error) {
+	var out []string
+	for _, raw := range list {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, fmt.Errorf("dns %q: give an https:// DoH endpoint", raw)
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
 func (c *ClientConfig) Tidy() error {
 	if c.Server == "" {
 		return errors.New("server is required")
 	}
 	if _, err := ParseUUID(c.UUID); err != nil {
 		return fmt.Errorf("uuid: %w", err)
+	}
+	c.Transport = strings.ToLower(strings.TrimSpace(c.Transport))
+	if c.Transport == "" {
+		c.Transport = TransTCP
+	}
+	switch c.Transport {
+	case TransTCP, TransWS, TransNUDP:
+	default:
+		return fmt.Errorf("transport %q: want tcp, ws or nudp", c.Transport)
+	}
+	c.Security = strings.ToLower(strings.TrimSpace(c.Security))
+	if c.Security == "" {
+		c.Security = SecTLS
+	}
+	switch c.Security {
+	case SecTLS:
+	case SecEnc:
+		if c.Transport != TransNUDP {
+			return errors.New("security enc only works with transport nudp")
+		}
+	default:
+		return fmt.Errorf("security %q: want tls or enc", c.Security)
+	}
+	if c.Security == SecEnc {
+		c.TLS = false
+	}
+	if c.Transport == TransNUDP && c.Security == SecTLS && !c.TLS {
+		return errors.New("nudp with security tls needs \"tls\": true")
 	}
 	servers, err := normServers(c.Server)
 	if err != nil {
@@ -279,11 +447,21 @@ func (c *ClientConfig) Tidy() error {
 			return fmt.Errorf("sni: %w", err)
 		}
 	}
+	if err := tidyWS(&c.WS); err != nil {
+		return err
+	}
+	if c.Transport == TransWS && c.TLS && c.WS.Host == "" && c.SNI != "" {
+		c.WS.Host = c.SNI
+	}
+	c.Mux.tidy()
+	if c.DNS, err = tidyDNS(c.DNS); err != nil {
+		return err
+	}
 	c.Listen = FixListen(c.Listen)
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	if !c.TLS && (c.ECHConfig != "" || len(c.TLSPins) > 0) {
+	if !c.TLS && c.Security != SecEnc && (c.ECHConfig != "" || len(c.TLSPins) > 0) {
 		return errors.New("ech_config / tls_pins need \"tls\": true")
 	}
 	if c.TLS && c.SNI == "" && len(c.TLSPins) == 0 {
@@ -311,14 +489,7 @@ func (c *ClientConfig) Tidy() error {
 	positive(&c.Keepalive, 15*time.Second)
 	positive(&c.ShapeWait, 20*time.Millisecond)
 	positive(&c.HalfCloseTimeout, 120*time.Second)
-	c.UDPJitter = jitterSpan(c.UDPJitter)
 	return nil
-}
-
-const jitterCap = 200 * time.Millisecond
-
-func jitterSpan(s Span) Span {
-	return Span(min(max(s.D(), 0), jitterCap))
 }
 
 func checkShape(plan [][2]int) error {
@@ -350,6 +521,14 @@ func (s *ServerConfig) Tidy() error {
 	if !s.TLS && len(s.ECHKeys) > 0 {
 		return errors.New("ech_keys need \"tls\": true")
 	}
+	var err error
+	if err = tidyWS(&s.WS); err != nil {
+		return err
+	}
+	s.Mux.tidy()
+	if s.DNS, err = tidyDNS(s.DNS); err != nil {
+		return err
+	}
 	s.SendPack = clamp(s.SendPack, 1024, PackCap)
 	s.SendTail = clamp(s.SendTail, 0, s.SendPack-1)
 	s.SendQuiet = clamp(s.SendQuiet, 0, 64)
@@ -361,7 +540,6 @@ func (s *ServerConfig) Tidy() error {
 	positive(&s.ShutdownTimeout, 20*time.Second)
 	positive(&s.HalfCloseTimeout, 120*time.Second)
 	positive(&s.UDPIdleTimeout, 300*time.Second)
-	s.UDPJitter = jitterSpan(s.UDPJitter)
 	positive(&s.Keepalive, 15*time.Second)
 	s.MaxConns = clamp(s.MaxConns, 1, 1<<20)
 	return nil

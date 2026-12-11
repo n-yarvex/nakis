@@ -16,6 +16,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/n-yarvex/nakis/enc"
+	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/ws"
 )
 
 type tuning struct {
@@ -24,11 +28,13 @@ type tuning struct {
 }
 
 type Kitten struct {
-	cfg    ClientConfig
-	scout  *scout
-	pool   *purrPool
-	plan   []Range
-	logger *slog.Logger
+	cfg     ClientConfig
+	scout   *scout
+	pool    *purrPool
+	plan    []Range
+	logger  *slog.Logger
+	mainMux *muxLink
+	udpMux  *muxLink
 
 	hinted  atomic.Bool
 	firstUp atomic.Bool
@@ -66,31 +72,31 @@ type sessionRef struct {
 	mu      sync.Mutex
 	app     net.Conn
 	cancel  context.CancelFunc
-	tunnel  *Tunnel
+	closer  io.Closer
 	aborted bool
 }
 
-func (s *sessionRef) bind(mc *Tunnel) bool {
+func (s *sessionRef) bind(c io.Closer) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.aborted {
 		return false
 	}
-	s.tunnel = mc
+	s.closer = c
 	return true
 }
 
 func (s *sessionRef) abort() {
 	s.mu.Lock()
 	s.aborted = true
-	mc, cancel := s.tunnel, s.cancel
+	c, cancel := s.closer, s.cancel
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	_ = s.app.Close()
-	if mc != nil {
-		_ = mc.Close()
+	if c != nil {
+		_ = c.Close()
 	}
 }
 
@@ -133,6 +139,9 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.Transport != TransTCP {
+		cfg.noWarm = true
+	}
 	var tlsCfg *tls.Config
 	if cfg.TLS {
 		tlsCfg, err = TLSClientConfig(ClientOptions{
@@ -141,6 +150,12 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 			ECHConfig:  cfg.ECHConfig,
 		})
 		if err != nil {
+			return nil, err
+		}
+	}
+	var encClient *enc.Client
+	if cfg.Security == SecEnc {
+		if encClient, err = enc.ClientFor(id); err != nil {
 			return nil, err
 		}
 	}
@@ -169,9 +184,15 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 	s := &scout{
 		id:        id,
 		tlsCfg:    tlsCfg,
+		enc:       encClient,
 		handshake: cfg.HandshakeTimeout.D(),
 		step:      raceStep,
-		dns:       NewNames(dnsTTL, nil),
+		resolver:  newLookup(cfg.DNS),
+		transport: cfg.Transport,
+		security:  cfg.Security,
+		wsPath:    cfg.WS.Path,
+		wsHost:    cfg.WS.Host,
+		muxCfg:    cfg.Mux.native(),
 		spare:     k.stash,
 		book:      map[string]*scoreCard{},
 	}
@@ -191,9 +212,17 @@ func NewKitten(cfg ClientConfig, logger *slog.Logger) (*Kitten, error) {
 		s.servers = append(s.servers, hostPort{host, port})
 	}
 	k.scout = s
+	if cfg.Transport != TransTCP {
+		k.mainMux = newMuxLink(k)
+		k.udpMux = k.mainMux
+	} else {
+		k.udpMux = newMuxLink(k)
+	}
 
 	logger.Info("client ready",
 		"server", cfg.Server,
+		"transport", cfg.Transport,
+		"security", cfg.Security,
 		"tls", cfg.TLS,
 		"ech", cfg.ECHConfig != "",
 		"shape_up", cfg.ShapeUp,
@@ -434,6 +463,12 @@ func (k *Kitten) Shutdown(timeout time.Duration) {
 		}
 	}
 	k.pool.closeAll()
+	if k.mainMux != nil {
+		k.mainMux.close()
+	}
+	if k.udpMux != nil && k.udpMux != k.mainMux {
+		k.udpMux.close()
+	}
 }
 
 func (k *Kitten) lease(ctx context.Context) (*purrConn, error) {
@@ -560,16 +595,12 @@ func (k *Kitten) handleSocks(parent context.Context, app net.Conn, ref *sessionR
 
 	_ = app.SetDeadline(time.Now().Add(k.cfg.HandshakeTimeout.D()))
 	req, err := SocksRequest(app)
-	if err == nil && req.cmd == 1 {
-		if req.host == uotHost {
-			err = errProto
-		} else {
-			_, err = app.Write(replyOK)
-		}
-	}
 	_ = app.SetDeadline(time.Time{})
 	if err != nil {
 		k.logger.Debug("socks5 handshake failed", "remote", app.RemoteAddr().String(), "err", err)
+		return
+	}
+	if req.host == nudpHost {
 		return
 	}
 	if req.cmd == 3 {
@@ -584,6 +615,13 @@ func (k *Kitten) handleSocks(parent context.Context, app net.Conn, ref *sessionR
 	k.used++
 	k.mu.Unlock()
 
+	if k.cfg.Transport != TransTCP {
+		k.serveMuxTCP(ctx, app, ref, host, port, target)
+		return
+	}
+	if _, err := app.Write(replyOK); err != nil {
+		return
+	}
 	pc, err := k.dialTCP(ctx, host, port)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -740,9 +778,15 @@ type scout struct {
 	dialer    net.Dialer
 	id        []byte
 	tlsCfg    *tls.Config
+	enc       *enc.Client
 	handshake time.Duration
 	step      time.Duration
-	dns       *NameCache
+	resolver  lookup
+	transport string
+	security  string
+	wsPath    string
+	wsHost    string
+	muxCfg    mux.Config
 	spare     func(*Tunnel)
 
 	bookMu sync.Mutex
@@ -810,12 +854,12 @@ func (s *scout) candidates(ctx context.Context) ([]string, error) {
 	var addrs []string
 	var lastErr error
 	for _, sv := range s.servers {
-		ips, err := s.dns.Resolve(ctx, sv.host)
+		ips, err := s.resolver.Lookup(ctx, sv.host)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		for _, ip := range Interleave(ips) {
+		for _, ip := range Interleave(namesOf(ips)) {
 			addrs = append(addrs, net.JoinHostPort(ip, sv.port))
 		}
 	}
@@ -835,6 +879,54 @@ func (s *scout) candidates(ctx context.Context) ([]string, error) {
 	s.bookMu.Unlock()
 	sort.SliceStable(addrs, func(i, j int) bool { return costs[addrs[i]] < costs[addrs[j]] })
 	return addrs, nil
+}
+
+func (s *scout) link(ctx context.Context, raw net.Conn) (*Tunnel, error) {
+	switch s.transport {
+	case TransWS:
+		return s.wsLink(ctx, raw)
+	case TransNUDP:
+		if s.security == SecEnc {
+			if _, err := raw.Write([]byte("NENC")); err != nil {
+				return nil, err
+			}
+			sc, err := s.enc.Handshake(raw)
+			if err != nil {
+				return nil, fmt.Errorf("enc: %w", err)
+			}
+			return WrapTunnel(sc, nil), nil
+		}
+		return s.secure(ctx, raw)
+	default:
+		return s.secure(ctx, raw)
+	}
+}
+
+func (s *scout) wsLink(ctx context.Context, raw net.Conn) (*Tunnel, error) {
+	var bind []byte
+	if s.tlsCfg != nil {
+		b := NewBatcher(raw)
+		tc := tls.Client(b, s.tlsCfg)
+		hctx, cancel := context.WithTimeout(ctx, s.handshake)
+		err := tc.HandshakeContext(hctx)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("tls: %w", err)
+		}
+		state := tc.ConnectionState()
+		bind, err = state.ExportKeyingMaterial("nakis/bind", nil, 32)
+		if err != nil {
+			return nil, err
+		}
+		raw = tc
+	}
+	wc, err := ws.Dial(raw, s.wsHost, s.wsPath)
+	if err != nil {
+		return nil, err
+	}
+	mc := WrapTunnel(wc, nil)
+	mc.bind = bind
+	return mc, nil
 }
 
 func (s *scout) secure(ctx context.Context, raw net.Conn) (*Tunnel, error) {
@@ -868,7 +960,9 @@ func (s *scout) dialTo(ctx context.Context, addr string) (*Tunnel, error) {
 		}
 		return nil, err
 	}
-	mc, err := s.secure(ctx, raw)
+	_ = raw.SetDeadline(time.Now().Add(s.handshake))
+	mc, err := s.link(ctx, raw)
+	_ = raw.SetDeadline(time.Time{})
 	if err != nil {
 		_ = raw.Close()
 		if ctx.Err() == nil {

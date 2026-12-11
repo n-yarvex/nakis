@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -16,6 +18,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/n-yarvex/nakis/enc"
+	"github.com/n-yarvex/nakis/mux"
+	"github.com/n-yarvex/nakis/ws"
 )
 
 type Lair struct {
@@ -25,10 +31,12 @@ type Lair struct {
 	turnNote atomic.Bool
 	turned   atomic.Int64
 	slots    chan struct{}
-	names    *NameCache
+	streams  chan struct{}
 	logger   *slog.Logger
-	resolver *DNSPool
+	resolver lookup
 	tlsCfg   *tls.Config
+	enc      *enc.Server
+	muxCfg   mux.Config
 
 	mu      sync.Mutex
 	conns   map[net.Conn]*connMark
@@ -46,7 +54,20 @@ func NewLair(cfg ServerConfig, logger *slog.Logger) (*Lair, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	l := &Lair{cfg: cfg, guard: NewGuard(id), slots: make(chan struct{}, cfg.MaxConns), logger: logger, conns: map[net.Conn]*connMark{}}
+	l := &Lair{
+		cfg:      cfg,
+		guard:    NewGuard(id),
+		slots:    make(chan struct{}, cfg.MaxConns),
+		streams:  make(chan struct{}, cfg.MaxConns),
+		logger:   logger,
+		resolver: newLookup(cfg.DNS),
+		muxCfg:   cfg.Mux.native(),
+		conns:    map[net.Conn]*connMark{},
+	}
+	l.enc, err = enc.ServerFor(id)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.TLS {
 		l.tlsCfg, err = TLSServerConfig(ServerOptions{
 			CertFile: cfg.TLSCert,
@@ -57,19 +78,15 @@ func NewLair(cfg ServerConfig, logger *slog.Logger) (*Lair, error) {
 			return nil, err
 		}
 	}
-	l.resolver = NewDNSPool(cfg.DNS)
-	lookup := net.DefaultResolver.LookupIPAddr
-	if l.resolver != nil {
-		lookup = l.resolver.LookupIPAddr
-	}
-	l.names = NewNames(60*time.Second, lookup)
 	for _, addr := range cfg.DNS {
 		logger.Info("looking up target names through " + addr)
 	}
 	logger.Info("server ready",
 		"listen", cfg.Listen,
 		"tls", cfg.TLS,
+		"enc", true,
 		"ech_keys", len(cfg.ECHKeys),
+		"ws_path", cfg.WS.Path,
 		"send_pack", cfg.SendPack,
 		"send_tail", cfg.SendTail,
 		"send_quiet", cfg.SendQuiet,
@@ -210,24 +227,65 @@ func (l *Lair) drainAll() {
 	}
 }
 
+type buffered struct {
+	net.Conn
+	r io.Reader
+}
+
+func (b *buffered) Read(p []byte) (int, error) { return b.r.Read(p) }
+
 func (l *Lair) welcome(ctx context.Context, raw net.Conn) (*Tunnel, error) {
-	if l.tlsCfg == nil {
-		return WrapTunnel(raw, nil), nil
-	}
-	b := NewBatcher(raw)
-	tc := tls.Server(b, l.tlsCfg)
-	hctx, cancel := context.WithTimeout(ctx, l.cfg.HandshakeTimeout.D())
-	err := tc.HandshakeContext(hctx)
-	cancel()
-	if err != nil {
-		return nil, fmt.Errorf("tls: %w", err)
-	}
-	state := tc.ConnectionState()
-	bind, err := state.ExportKeyingMaterial("nakis/bind", nil, 32)
+	_ = raw.SetReadDeadline(time.Now().Add(l.cfg.HandshakeTimeout.D()))
+	defer raw.SetReadDeadline(time.Time{})
+	br := bufio.NewReaderSize(raw, 16<<10)
+	head, err := br.Peek(4)
 	if err != nil {
 		return nil, err
 	}
-	mc := WrapTunnel(tc, b)
+	bc := &buffered{Conn: raw, r: br}
+	if head[0] == 0x16 {
+		if l.tlsCfg == nil {
+			return nil, errors.New("tls is off on this server")
+		}
+		tc := tls.Server(bc, l.tlsCfg)
+		hctx, cancel := context.WithTimeout(ctx, l.cfg.HandshakeTimeout.D())
+		err := tc.HandshakeContext(hctx)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("tls: %w", err)
+		}
+		state := tc.ConnectionState()
+		bind, err := state.ExportKeyingMaterial("nakis/bind", nil, 32)
+		if err != nil {
+			return nil, err
+		}
+		tbr := bufio.NewReaderSize(tc, 16<<10)
+		inner := &buffered{Conn: tc, r: tbr}
+		return l.wrap(ctx, inner, tbr, bind)
+	}
+	if bytes.HasPrefix(head, []byte("NENC")) {
+		_, _ = br.Discard(4)
+		sc, _, err := l.enc.Handshake(bc)
+		if err != nil {
+			return nil, fmt.Errorf("enc: %w", err)
+		}
+		return WrapTunnel(sc, nil), nil
+	}
+	return l.wrap(ctx, bc, br, nil)
+}
+
+func (l *Lair) wrap(ctx context.Context, conn net.Conn, br *bufio.Reader, bind []byte) (*Tunnel, error) {
+	head, err := br.Peek(4)
+	if err == nil && bytes.HasPrefix(head, []byte("GET ")) {
+		wc, err := ws.Accept(conn, br, l.cfg.WS.Path)
+		if err != nil {
+			return nil, err
+		}
+		mc := WrapTunnel(wc, nil)
+		mc.bind = bind
+		return mc, nil
+	}
+	mc := WrapTunnel(&buffered{Conn: conn, r: br}, nil)
 	mc.bind = bind
 	return mc, nil
 }
@@ -371,8 +429,8 @@ func (l *Lair) serveOne(ctx context.Context, mc *Tunnel, mark *connMark) (bool, 
 	}
 	_ = mc.SetReadDeadline(time.Time{})
 
-	if string(host) == uotHost {
-		return l.uot(ctx, mc), nil
+	if string(host) == nudpHost {
+		return l.nudp(ctx, mc), nil
 	}
 	target := net.JoinHostPort(string(host), strconv.Itoa(int(binary.BigEndian.Uint16(pb))))
 	return l.hug(ctx, mc, target), nil
@@ -501,18 +559,19 @@ func (l *Lair) dialer() *net.Dialer {
 }
 
 func (l *Lair) addresses(ctx context.Context, host string) ([]string, error) {
-	ips, err := l.names.Resolve(ctx, host)
+	ips, err := l.resolver.Lookup(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	if len(ips) == 0 {
+	list := namesOf(ips)
+	if len(list) == 0 {
 		return nil, errors.New("no usable address")
 	}
-	ips = Interleave(ips)
-	if len(ips) > dialWidth {
-		ips = ips[:dialWidth]
+	list = Interleave(list)
+	if len(list) > dialWidth {
+		list = list[:dialWidth]
 	}
-	return ips, nil
+	return list, nil
 }
 
 func (l *Lair) dialTarget(ctx context.Context, target string) (net.Conn, error) {

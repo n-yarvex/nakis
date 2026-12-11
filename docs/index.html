@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nakis 文档</title>
+<style>
+:root{--bg:#fbf9f6;--fg:#26221e;--muted:#6f675f;--line:#e7dfd5;--card:#fff;--accent:#c34a5a;--code:#f1ece5;--note:#fff6e8;--warn:#fff0ef}
+@media(prefers-color-scheme:dark){:root{--bg:#161412;--fg:#eee8e1;--muted:#aaa198;--line:#332e28;--card:#1d1a17;--accent:#f08a98;--code:#24201c;--note:#2a2318;--warn:#2c1c1b}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}
+main{max-width:920px;margin:0 auto;padding:28px 18px 80px}
+h1{font-size:2rem;margin:0 0 .2em;letter-spacing:.02em}h2{font-size:1.35rem;margin:2.2em 0 .6em;padding-bottom:.25em;border-bottom:1px solid var(--line)}h3{font-size:1.08rem;margin:1.6em 0 .4em}
+p,li{color:var(--fg)}.muted{color:var(--muted)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em}
+code{background:var(--code);padding:.12em .35em;border-radius:5px}
+pre{background:var(--code);padding:14px 16px;border-radius:10px;overflow:auto;line-height:1.55}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:.8em 0 1.4em;font-size:.93em;display:block;overflow:auto}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}th{background:var(--code)}
+.note,.warn{border-left:4px solid var(--accent);background:var(--note);padding:10px 14px;border-radius:0 8px 8px 0;margin:1em 0}
+.warn{background:var(--warn)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin:1.2em 0}
+.toc{columns:2;column-gap:32px}.toc a{display:block;padding:.1em 0}
+@media(max-width:640px){.toc{columns:1}h1{font-size:1.6rem}}
+.tag{display:inline-block;font-size:.75em;border:1px solid var(--line);border-radius:999px;padding:0 .55em;margin-left:.35em;color:var(--muted)}
+.kv{color:var(--muted);font-size:.9em}
+</style>
+</head>
+<body>
+<main>
+<h1>nakis <span class="tag">2026.12</span></h1>
+<p class="muted">一个小而快的反审查代理协议。这一版把传输拆成 <b>tcp / ws / nudp</b> 三种，把 UDP 从时序扰动换成了真正的多路复用，并给 NUDP 增加了不依赖 TLS 的 <b>enc</b> 安全层。</p>
+<div class="note">实现以 <a href="https://github.com/n-yarvex/nakis">n-yarvex/nakis</a> 的代码为准。本页描述的是当前代码，而不是旧版本。</div>
+
+<h2 id="toc">目录</h2>
+<div class="toc">
+<a href="#overview">1. 总览</a>
+<a href="#config">2. 配置</a>
+<a href="#client">2.1 client.json</a>
+<a href="#server">2.2 server.json</a>
+<a href="#transport">3. 传输层</a>
+<a href="#ws">3.1 WebSocket</a>
+<a href="#nudp">3.2 NUDP</a>
+<a href="#security">4. 安全层</a>
+<a href="#tls">4.1 tls</a>
+<a href="#enc">4.2 enc</a>
+<a href="#wire">5. 帧与认证</a>
+<a href="#session">6. 会话与复用</a>
+<a href="#mux">7. tsumux</a>
+<a href="#udp">8. UDP 与 NUDP</a>
+<a href="#doh">9. DoH</a>
+<a href="#link">10. 分享链接 v2</a>
+<a href="#limits">11. 常量与边界</a>
+<a href="#compat">12. 兼容性</a>
+<a href="#credit">13. 来源与版权</a>
+<a href="#test">14. 测试矩阵</a>
+</div>
+
+<h2 id="overview">1. 总览</h2>
+<p>nakis 的线上结构是：</p>
+<pre><code>底层 TCP
+  └─ 安全层（tls 或 enc；tcp/ws 只能 tls）
+       └─ [WebSocket，仅 ws]
+            └─ nakis 帧（长度 + PAD/NAP）
+                 ├─ tcp：每条隧道一个目标会话
+                 └─ nudp：魔术 Hello 之后是 tsumux
+                      ├─ kind 0：TCP 流
+                      └─ kind 1：UDP 数据报流</code></pre>
+<p>三种客户端传输：</p>
+<table>
+<tr><th>transport</th><th>用途</th><th>mux</th><th>UDP</th></tr>
+<tr><td><code>tcp</code></td><td>原有的单隧道模型，连接池、赛跑、合包整形全部保留</td><td>否</td><td>自动另开一条 NUDP 隧道承载</td></tr>
+<tr><td><code>ws</code></td><td>RFC 6455，WSS 或 WS；所有会话进入一条 tsumux 会话</td><td>是（固定）</td><td>tsumux 数据报流</td></tr>
+<tr><td><code>nudp</code></td><td>直接使用 tsumux 承载 TCP 与 UDP，是独立的传输方式</td><td>是（固定）</td><td>tsumux 数据报流</td></tr>
+</table>
+<p><code>tcp</code> 不启用 mux；<code>ws</code> 和 <code>nudp</code> 的 mux 参数都可以在配置文件里调整。服务端不区分 transport：同一条监听端口上自动识别 TLS、WebSocket、enc 和明文 nakis。</p>
+
+<h2 id="config">2. 配置</h2>
+<p>纯 JSON，客户端与服务端各一个文件；不认识的键会直接报错。时间是字符串（<code>"500ms"</code>、<code>"5s"</code>、<code>"2m"</code>）。数字超出范围会被夹到最近的合法值，不报错。</p>
+
+<h3 id="client">2.1 client.json</h3>
+<table>
+<tr><th>键</th><th>默认</th><th>说明</th></tr>
+<tr><td><code>listen</code></td><td><code>"127.0.0.1:1080"</code></td><td>SOCKS5 监听地址</td></tr>
+<tr><td><code>server</code></td><td>必填</td><td><code>host:port</code>，逗号分隔可给多个；会解析、赛跑、打分</td></tr>
+<tr><td><code>uuid</code></td><td>必填</td><td>32 位十六进制，可带连字符</td></tr>
+<tr><td><code>transport</code></td><td><code>"tcp"</code></td><td><code>tcp</code> / <code>ws</code> / <code>nudp</code></td></tr>
+<tr><td><code>security</code></td><td><code>"tls"</code></td><td><code>tls</code> / <code>enc</code>；<code>enc</code> 只允许 <code>nudp</code></td></tr>
+<tr><td><code>ws.path</code></td><td><code>"/nakis"</code></td><td>WebSocket 请求路径，必须和服务端一致</td></tr>
+<tr><td><code>ws.host</code></td><td><code>""</code></td><td>WebSocket Host 头；空则用连接地址</td></tr>
+<tr><td><code>mux.*</code></td><td>见 2.3</td><td>tsumux 参数，tcp 忽略</td></tr>
+<tr><td><code>dns</code></td><td><code>[]</code></td><td>DoH 端点列表；空 = 系统 DNS。只用于解析 <code>server</code></td></tr>
+<tr><td><code>tls</code></td><td><code>true</code></td><td><code>tcp</code>/<code>ws</code> 用；<code>security:"enc"</code> 会强制为 false</td></tr>
+<tr><td><code>sni</code></td><td><code>""</code></td><td>TLS 名；用 pin 时可为空</td></tr>
+<tr><td><code>tls_pins</code></td><td><code>[]</code></td><td>证书 SPKI SHA-256 十六进制指纹</td></tr>
+<tr><td><code>ech_config</code></td><td><code>""</code></td><td>ECHConfigList 的 base64</td></tr>
+<tr><td><code>race_count</code></td><td><code>3</code></td><td>赛跑宽度 2–12</td></tr>
+<tr><td><code>pool_lo</code> / <code>pool_hi</code></td><td><code>2</code> / <code>32</code></td><td>热隧道池上下界</td></tr>
+<tr><td><code>pool_max_age</code> / <code>pool_max_uses</code></td><td><code>45s</code> / <code>8</code></td><td>池中隧道寿命</td></tr>
+<tr><td><code>dial_timeout</code></td><td><code>8s</code></td><td>TCP 连接超时</td></tr>
+<tr><td><code>handshake_timeout</code></td><td><code>10s</code></td><td>TLS / WS / enc / SOCKS 握手超时</td></tr>
+<tr><td><code>keepalive</code></td><td><code>15s</code></td><td>TCP keepalive</td></tr>
+<tr><td><code>congestion</code></td><td><code>""</code></td><td>Linux 拥塞控制算法，如 <code>bbr</code></td></tr>
+<tr><td><code>send_pack</code> / <code>send_tail</code> / <code>send_quiet</code></td><td><code>20480</code> / <code>512</code> / <code>4</code></td><td>合包调度</td></tr>
+<tr><td><code>shape_up</code> / <code>shape_wait</code></td><td><code>[]</code> / <code>20ms</code></td><td>首包整形</td></tr>
+<tr><td><code>half_close_timeout</code></td><td><code>120s</code></td><td>半关闭后的等待</td></tr>
+<tr><td><code>log_level</code></td><td><code>"info"</code></td><td><code>debug</code>/<code>info</code>/<code>warn</code>/<code>error</code></td></tr>
+</table>
+<p><code>security:"enc"</code> 时不要再写 <code>tls</code>、<code>sni</code>、<code>tls_pins</code> 或 <code>ech_config</code>；写了也不会生效，<code>tls</code> 会被强制关掉。</p>
+
+<h3 id="server">2.2 server.json</h3>
+<table>
+<tr><th>键</th><th>默认</th><th>说明</th></tr>
+<tr><td><code>listen</code></td><td><code>"0.0.0.0:8443"</code></td><td>TCP 监听；TLS/WS/enc/明文共用</td></tr>
+<tr><td><code>uuid</code></td><td>必填</td><td>唯一用户；enc 的密钥也由它派生</td></tr>
+<tr><td><code>ws.path</code></td><td><code>"/nakis"</code></td><td>WebSocket 路径</td></tr>
+<tr><td><code>mux.*</code></td><td>见 2.3</td><td>服务端 tsumux 参数</td></tr>
+<tr><td><code>dns</code></td><td><code>[]</code></td><td>DoH 端点列表；空 = 系统 DNS。用于解析目标域名</td></tr>
+<tr><td><code>tls</code></td><td><code>true</code></td><td>是否启用 TLS；<code>false</code> 时只接受明文和 enc</td></tr>
+<tr><td><code>tls_cert</code> / <code>tls_key</code></td><td><code>""</code></td><td>TLS 证书和私钥；<code>tls:true</code> 时必填</td></tr>
+<tr><td><code>ech_keys</code></td><td><code>[]</code></td><td><code>[{config,key,retry}]</code>；需要 TLS</td></tr>
+<tr><td><code>udp</code></td><td><code>true</code></td><td>是否允许 NUDP 数据报流；<code>false</code> 时 TCP 仍可用</td></tr>
+<tr><td><code>udp_idle_timeout</code></td><td><code>300s</code></td><td>单条 UDP 流两个方向都无数据多久回收</td></tr>
+<tr><td><code>allow_private</code></td><td><code>false</code></td><td>是否允许连内网/本机；UDP 同样受限</td></tr>
+<tr><td><code>max_conns</code></td><td><code>4096</code></td><td>同时最多的底层连接数，也是每个 mux 会话的流上限</td></tr>
+<tr><td><code>dial_timeout</code></td><td><code>5s</code></td><td>连接目标超时</td></tr>
+<tr><td><code>handshake_timeout</code></td><td><code>10s</code></td><td>TLS/WS/enc/首个 nakis 帧超时</td></tr>
+<tr><td><code>idle_timeout</code></td><td><code>120s</code></td><td>隧道空闲超时</td></tr>
+<tr><td><code>shutdown_timeout</code></td><td><code>20s</code></td><td>退出时等待会话收尾</td></tr>
+<tr><td><code>half_close_timeout</code></td><td><code>120s</code></td><td>半关闭后的等待</td></tr>
+<tr><td><code>keepalive</code></td><td><code>15s</code></td><td>TCP keepalive</td></tr>
+<tr><td><code>congestion</code></td><td><code>""</code></td><td>拥塞控制算法</td></tr>
+<tr><td><code>send_pack</code> / <code>send_tail</code> / <code>send_quiet</code></td><td><code>32768</code> / <code>512</code> / <code>4</code></td><td>下行合包</td></tr>
+<tr><td><code>merge_pack</code> / <code>max_queue</code></td><td><code>20480</code> / <code>4194304</code></td><td>上行合并与队列上限</td></tr>
+<tr><td><code>log_level</code></td><td><code>"info"</code></td><td>日志级别</td></tr>
+</table>
+<p>服务端没有 <code>security</code> 或 <code>transport</code> 键：它在 accept 后按首字节识别 TLS（<code>0x16</code>）、<code>NENC</code>、<code>GET </code> 或普通 nakis 帧。旧的 <code>udp_jitter</code> 已经删除，继续写会启动失败。</p>
+
+<h3>2.3 mux 参数</h3>
+<table>
+<tr><th>键</th><th>默认</th><th>含义</th></tr>
+<tr><td><code>window</code></td><td><code>262144</code></td><td>每条流初始接收窗口（字节），最小 16 KiB</td></tr>
+<tr><td><code>max_window</code></td><td><code>16777216</code></td><td>窗口自动调大上限，最大 4 GiB</td></tr>
+<tr><td><code>batch</code></td><td><code>65536</code></td><td>写协程一次最多攒多少字节</td></tr>
+<tr><td><code>datagram_queue</code></td><td><code>65536</code></td><td>数据报紧急队列上限，超过就丢新包</td></tr>
+<tr><td><code>accept_backlog</code></td><td><code>256</code></td><td>等待 Accept 的新流队列</td></tr>
+<tr><td><code>datagram_backlog</code></td><td><code>128</code></td><td>单条数据报流积压上限</td></tr>
+<tr><td><code>keepalive</code></td><td><code>10s</code></td><td>保活检查的最小间隔；实际在 [x,2x) 随机</td></tr>
+<tr><td><code>probe_after</code></td><td><code>10s</code></td><td>静默多久后下次写在前面带 ping</td></tr>
+<tr><td><code>silent_ping</code></td><td><code>2m</code></td><td>静默多久后主动 ping</td></tr>
+<tr><td><code>pong_timeout</code></td><td><code>30s</code></td><td>ping 后多久没回包判定对端死亡</td></tr>
+<tr><td><code>retire_after</code></td><td><code>1m</code></td><td>客户端会话多久无流/无入站后退休</td></tr>
+</table>
+
+<h2 id="transport">3. 传输层</h2>
+<h3>3.1 tcp</h3>
+<p>原有模型：客户端先用 <code>race_count</code> 条并发连接赛跑，TLS 握手成功后把隧道放进池；每条 SOCKS TCP 会话从池里取一条，写 <code>Proof+Hello</code>，服务端回 <code>Cozy</code> 后双向转发。结束后交换 NAP，隧道满足条件就回池复用。</p>
+<p>当 SOCKS 请求是 UDP ASSOCIATE 时，<b>不会</b>在 TCP 隧道里塞 UDP 记录；客户端自动建立一条独立的 NUDP 会话（TLS，因为 <code>tcp</code> 只能配 TLS），然后走 7、8 章的 mux 数据报流。TCP 流量完全不受影响。</p>
+
+<h3 id="ws">3.2 WebSocket</h3>
+<p><code>transport:"ws"</code> 时：TCP →（TLS）→ RFC 6455 握手 → nakis 帧。WebSocket 只使用二进制消息；一条 nakis 帧或一段 mux 数据可以放在一个 binary message 里，接收端把消息 payload 当作连续字节流。控制帧按 RFC 处理：ping 回 pong，close 回 close 并结束。</p>
+<ul>
+<li>请求：<code>GET {ws.path} HTTP/1.1</code>，<code>Upgrade: websocket</code>，<code>Sec-WebSocket-Version: 13</code>，随机 16 字节 key。</li>
+<li>响应必须是 <code>101</code>，<code>Sec-WebSocket-Accept</code> 必须等于 <code>base64(SHA1(key + GUID))</code>。</li>
+<li>客户端帧必须加掩码，服务端帧不能加掩码；否则断开（1002）。</li>
+<li>单条消息上限 16 MiB；文本消息不接受，连接直接结束。</li>
+<li>WS 之上的所有 TCP/UDP 都走 tsumux；<code>ws</code> 没有非 mux 模式。</li>
+</ul>
+
+<h3 id="nudp">3.3 NUDP</h3>
+<p><code>transport:"nudp"</code> 是独立传输：客户端连接服务端、完成安全层后，先发一个普通 nakis Hello，目标是魔术地址：</p>
+<pre><code>host = "nudp.nakis.arpa"
+port = 0</code></pre>
+<p>服务端校验 Proof 后回 <code>Cozy</code> + PAD，随后双方在这条字节流上建立 tsumux。之后：</p>
+<ul>
+<li>TCP 会话 = 一个 <code>kind 0</code> 流，open 地址是 <code>atyp|addr|port</code>。</li>
+<li>UDP 会话 = 每个目标主机一个 <code>kind 1</code> 流，open 地址端口写 0；每个数据报前 2 字节是目标/来源端口。</li>
+</ul>
+<p>NUDP 不要求底层是 UDP；“NUDP”指的是它原生承载数据报，而不是把 UDP 模拟成一条 TCP 字节流。底层仍然是 TCP，因此可以穿过常见防火墙；是否加密由 <code>security</code> 决定。</p>
+
+<h2 id="security">4. 安全层</h2>
+<h3 id="tls">4.1 tls</h3>
+<p>标准库 TLS，最低 1.2（有 ECH 时 1.3）。支持 SNI、SPKI pin、ECH。Proof 的 binding 使用 TLS exporter：</p>
+<pre><code>ExportKeyingMaterial("nakis/bind", nil, 32)</code></pre>
+<p>服务端和客户端都计算同一个 32 字节值，Proof 的 HMAC 把它算进去，所以换一条 TLS 连接不能重放。</p>
+
+<h3 id="enc">4.2 enc</h3>
+<p><code>security:"enc"</code> 只允许 <code>transport:"nudp"</code>。它不是 TLS，而是从 tsudoku 的传输安全层原样搬来的 X25519 + HKDF + sudoku 编码会话层；胶水只有“用 UUID 派生密钥”和“连接前写 4 字节 <code>NENC</code>”。</p>
+<ul>
+<li>双方用 HKDF-SHA256 从 UUID 派生两把 X25519 私钥：<code>nakis enc server</code>、<code>nakis enc client</code>。服务端由 UUID 算出客户端公钥作为唯一 credential。</li>
+<li>客户端 hello：临时 X25519 公钥 + 用 <code>k_es</code> 掩码的 <code>uid(8)|len(2)</code> + 用 <code>k_es,ss</code> 掩码的 <code>time(8)|extensions</code> + HMAC tag；服务端 hello 用 <code>k_ee,se</code> 保护。</li>
+<li>0-RTT：客户端 hello 和第一个 nakis 帧一起发出，服务端 hello 和第一个下行帧一起发出；首次 Read 才校验服务端 hello。</li>
+<li>前向保密、双向认证、2 分钟时间窗、重放缓存；数据阶段用 packed sudoku 编码（每 4 字节明文 5 字节线上，带随机 padding）。</li>
+<li>线上第一个字节是 <code>NENC</code> 之后的 ASCII 握手；服务端靠这个 magic 与 TLS/WS/明文区分。</li>
+</ul>
+<div class="warn">enc 的 Proof binding 为空：Proof 仍然发送并校验，但它已经在 enc 的加密/认证通道里面，重放保护由 enc 握手和时间戳负责。</div>
+
+<h2 id="wire">5. 帧与认证</h2>
+<p>安全层之上是 nakis 帧：</p>
+<pre><code>frame = len(2, big endian) | payload
+len = 0          → NAP（会话结束）
+len = 0xFFFF     → PAD：紧跟 2 字节 pad_len，再跳过 pad_len 字节
+其他             → 一段数据</code></pre>
+<p>Hello：</p>
+<pre><code>01 01 00 len(host) host port(2)
+version=1, cmd=1(hug), id_len=0, host_len, host, port</code></pre>
+<p>Proof：56 字节，<code>timestamp(8) | nonce(16) | HMAC-SHA256(32)</code>，HMAC key 是 UUID 的 16 字节，消息是 <code>"nakis/auth/v1" || timestamp || nonce || binding</code>。服务端允许 ±30 秒，nonce 去重。</p>
+<p>首个数据帧 = <code>Proof || Hello</code>；服务端回 <code>0x00</code>（Cozy）或 <code>0x02</code>（Oops + code + msg）。UoT 旧记录格式已经删除。</p>
+
+<h2 id="session">6. 会话与复用</h2>
+<p>tcp 模式下每条隧道同一时刻只承载一个会话；会话结束前双方交换 NAP，客户端收到 NAP 后用排空窗口等待，条件满足才把隧道放回池。池的判据：没有 broken、NAP 已发已收、接收缓冲干净、寿命未耗尽。</p>
+<p>ws/nudp 模式没有隧道池：一条 tsumux 会话承载很多流，流结束用 FIN/RESET，不把整条连接放回池。会话本身有 keepalive、RTT 采样、窗口自动调整和退休机制。</p>
+
+<h2 id="mux">7. tsumux</h2>
+<p>帧头 7 字节：</p>
+<pre><code>type(1) | stream_id(4) | payload_len(2)</code></pre>
+<table>
+<tr><th>type</th><th>名称</th><th>payload</th></tr>
+<tr><td>0x00</td><td>DATA</td><td>流字节，≤16 KiB</td></tr>
+<tr><td>0x01</td><td>OPEN</td><td>kind(1) | address</td></tr>
+<tr><td>0x02</td><td>FIN</td><td>空；发送方不再写</td></tr>
+<tr><td>0x03</td><td>RESET</td><td>空；双向中止</td></tr>
+<tr><td>0x04</td><td>WINDOW</td><td>uint32 信用增量</td></tr>
+<tr><td>0x05</td><td>DGRAM</td><td>一个数据报，≤16 KiB</td></tr>
+<tr><td>0x06</td><td>PING</td><td>8 字节单调时钟</td></tr>
+<tr><td>0x07</td><td>PONG</td><td>原样回显</td></tr>
+</table>
+<p>kind 0 是可靠字节流，kind 1 是数据报流。客户端用奇数 id，服务端用偶数 id；每条流初始接收窗口 256 KiB，读得快时按 RTT 翻倍到 16 MiB。写协程先发控制帧和数据报，再轮流从有信用的流里取 DATA，每条流每轮最多一帧，所以一条大流最多耽误其它流一轮。</p>
+<p>空闲会话不发东西；有流量时按 <code>probe_after</code> 带 ping，静默 <code>silent_ping</code> 后主动 ping，<code>pong_timeout</code> 没回就判死。客户端会话无流且无入站超过 <code>retire_after</code> 会退休，退休后不再接新流。</p>
+
+<h2 id="udp">8. UDP 与 NUDP</h2>
+<p>NUDP 的数据报流按“目标主机”聚合，而不是按“目标 IP:端口”聚合：</p>
+<ul>
+<li>客户端为每个目标 host 开一条 kind 1 流，open 地址端口写 0。</li>
+<li>每个数据报 payload = <code>port(2) | data</code>；上行是目标端口，下行是来源端口。</li>
+<li>服务端为每条流开一个独立 UDP socket，只接受该流解析出的那个 IP 的回包；回包时把来源端口写回 payload。</li>
+</ul>
+<p>这样同时解决两件事：</p>
+<ol>
+<li><b>域名回包对不上</b>：回包永远带着客户端最初使用的 host，客户端不需要把 IP 反查成域名。</li>
+<li><b>多域名解析到同一 IP:端口</b>：不同 host 是不同的流，也就是不同的服务端 UDP socket；回包天然隔离，不会“最后写入者赢”。</li>
+</ol>
+<p>同一 host 的多个端口共用一个 socket，保留地址受限锥形 NAT 语义，WebRTC 一类从同一主机其它端口回来的包仍然能收到。旧的 <code>udp_jitter</code>、<code>jitterMux</code> 和 UoT 记录格式全部删除；不再用“随机睡几毫秒”伪装时序。</p>
+<div class="note">单个数据报上限 16 KiB（tsumux maxPayload）。更大的 UDP 包会被丢弃。SOCKS5 UDP 的 FRAG 不做重组。</div>
+
+<h2 id="doh">9. DoH</h2>
+<p>客户端和服务端的 <code>dns</code> 都是 DoH 端点列表，例如：</p>
+<pre><code>"dns": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]</code></pre>
+<ul>
+<li>按 RFC 8484 发 GET，查询 A 记录；消息按 128 字节块填充（RFC 8467）。</li>
+<li>多个服务器错峰赛跑，最近成功的排到前面；结果缓存，TTL 夹在 1 分钟到 1 小时。</li>
+<li>没有点的名字、<code>.local</code>、以及 DoH 全部失败时回退系统解析器。</li>
+<li>只查 IPv4；IPv6 字面量目标仍然可用。这是 tsudoku 的实现取舍：避免在 IPv6 路由差的环境拖慢每次拨号。</li>
+<li>客户端只用它解析 <code>server</code>；目标域名仍然原样交给服务端远端解析。服务端用它解析目标。</li>
+</ul>
+
+<h2 id="link">10. 分享链接 v2</h2>
+<pre><code>nakis://UUID@HOST:PORT?v=2&tr=ws&sec=tls&path=/nakis&...</code></pre>
+<p>省略即默认值。查询键：</p>
+<table>
+<tr><th>键</th><th>含义</th></tr>
+<tr><td><code>v</code></td><td>链接版本；当前 2，仍接受 1</td></tr>
+<tr><td><code>tr</code></td><td><code>ws</code> / <code>nudp</code>；省略 = tcp</td></tr>
+<tr><td><code>sec</code></td><td><code>enc</code>；省略 = tls</td></tr>
+<tr><td><code>path</code>, <code>host</code></td><td>WebSocket 路径 / Host</td></tr>
+<tr><td><code>tls</code></td><td><code>0</code> = 明文；enc 时省略</td></tr>
+<tr><td><code>sni</code>, <code>pin</code>, <code>ech</code></td><td>同旧版</td></tr>
+<tr><td><code>alt</code></td><td>额外的 <code>host:port</code>，逗号分隔</td></tr>
+<tr><td><code>shape</code>, <code>race</code>, <code>pool</code>, <code>uses</code>, <code>age</code>, <code>ka</code>, <code>cc</code>, <code>pack</code>, <code>tail</code>, <code>quiet</code>, <code>wait</code></td><td>旧版参数</td></tr>
+<tr><td><code>mw</code>, <code>mx</code>, <code>mb</code>, <code>md</code>, <code>ma</code>, <code>mg</code></td><td>mux window/max_window/batch/datagram_queue/accept_backlog/datagram_backlog</td></tr>
+<tr><td><code>mk</code>, <code>mp</code>, <code>ms</code>, <code>mt</code>, <code>mr</code></td><td>mux keepalive/probe_after/silent_ping/pong_timeout/retire_after</td></tr>
+</table>
+<p>订阅就是每行一个 <code>nakis://</code> 链接，或它们的 base64。空行和 <code>#</code> 开头的行忽略。</p>
+
+<h2 id="limits">11. 常量与边界</h2>
+<table>
+<tr><th>项</th><th>值</th></tr>
+<tr><td>单帧 payload</td><td>≤ 65534 字节</td></tr>
+<tr><td>Proof</td><td>56 字节，时间窗 ±30s</td></tr>
+<tr><td>Hello host</td><td>1–255 字节</td></tr>
+<tr><td>PAD 总开销</td><td>4–403 字节</td></tr>
+<tr><td>tsumux header / payload</td><td>7 字节 / 16 KiB</td></tr>
+<tr><td>tsumux 初始窗口 / 上限</td><td>256 KiB / 16 MiB（可配）</td></tr>
+<tr><td>UDP 流上限（客户端）</td><td>512 个 host，超出淘汰最久未用</td></tr>
+<tr><td>服务端流上限</td><td><code>max_conns</code> 个并发流 + 连接</td></tr>
+</table>
+
+<h2 id="compat">12. 兼容性</h2>
+<ul>
+<li>旧版客户端连接新版服务端：tcp + tls 仍然可用；但旧 UoT 的 <code>udp.nakis.arpa</code> 已被 <code>nudp.nakis.arpa</code> 取代，旧客户端发 UDP 会失败。</li>
+<li>新版客户端连接旧版服务端：tcp + tls 可用；ws/nudp/enc 不可用。</li>
+<li>mihomo 与 sing-nakis 需要同一版的 tsumux、魔术地址和 UDP 语义；细节见各自仓库。</li>
+<li>协议版本仍为 1；传输方式和安全层是外层协商，不改变 Hello 字节格式。</li>
+</ul>
+
+<h2 id="credit">13. 来源与版权</h2>
+<div class="card">
+<p><b>nakis 本体</b>：MIT，Copyright (c) 2026 nyarvex。</p>
+<p><b>tsumux（mux 包）</b>、<b>enc（session + sudoku 包）</b>、<b>DoH（doh 包）</b>来自 <a href="https://github.com/SUDOKU-ASCII/tsudoku">SUDOKU-ASCII/tsudoku</a>，Copyright (C) SUDOKU-ASCII，<b>GNU GPL v3</b>。为了保持互通，nakis 按原实现逐文件搬运并只做了去注释、包名/导入路径、参数化和 UUID 密钥派生这些胶水改动；算法、帧格式和常量没有改。</p>
+<p><b>WebSocket</b> 来自任务工作区提供的“可工作的最小标准 WebSocket 实现”，只做了去注释、合并 client/server、改成 <code>net.Conn</code> 适配和连接生命周期处理。</p>
+<p>因为包含 GPLv3 代码，分发包含这些子包的 nakis 二进制时，请遵守 GPLv3；各子包保留原版权。nakis 自己的 MIT 代码与这些子包的 GPLv3 部分分别声明。</p>
+</div>
+
+<h2 id="test">14. 测试矩阵</h2>
+<p>本版在 Linux 上实际跑过：</p>
+<table>
+<tr><th>项目</th><th>覆盖</th></tr>
+<tr><td>单元</td><td>proof 向量、链接 v2 往返、ws 回显、tsumux 流/数据报/窗口、enc 正确/错误 UUID</td></tr>
+<tr><td>传输</td><td>tcp、ws、nudp(tls)、nudp(enc) 的 TCP 代理</td></tr>
+<tr><td>UDP</td><td>四种传输的 SOCKS5 UDP ASSOCIATE；同 IP:端口 的 a/b 两个域名各回各的 host</td></tr>
+<tr><td>大流量</td><td>四种传输各 8 MiB，MD5 一致</td></tr>
+<tr><td>DoH</td><td>服务端用 <code>https://1.1.1.1/dns-query</code> 解析 example.com</td></tr>
+<tr><td>下游</td><td>sing-nakis 与 mihomo PR 的构建/联调结果见对应仓库与 PR</td></tr>
+</table>
+<p class="muted">文档与实现对不上时，以代码为准；发现不一致请提 issue。</p>
+</main>
+</body>
+</html>
