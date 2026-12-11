@@ -500,7 +500,7 @@ render_server_json() {
     echo "{"
     echo "  \"listen\": \"$listen\","
     echo "  \"uuid\": \"$UUID\","
-    echo "  \"ws\": {\"path\": \"$WS_PATH\"${WS_HOST:+,\"host\":\"$WS_HOST\"}},",
+    echo "  \"ws\": {\"path\": \"$WS_PATH\"${WS_HOST:+,\"host\":\"$WS_HOST\"}}",
     echo "  \"dns\": [$dns],"
     echo "  \"allow_private\": $ALLOW_PRIVATE,"
     echo "  \"max_conns\": $MAX_CONNS,"
@@ -928,11 +928,18 @@ stop_pid() {
 }
 
 bg_stop() {
-  local pf cf pid child
+  local pf cf pid child p a
   pf=$(pid_file); cf="$STATE/server.child"
   pid=$(cat "$pf" 2>/dev/null); child=$(cat "$cf" 2>/dev/null)
   stop_pid "$pid" "$STATE/server.run" 16
   stop_pid "$child" "$BIN" 4
+  while read -r p a; do
+    [ "$p" = "$" ] && continue
+    case "$a" in
+      *"$STATE/server.run"*) stop_pid "$p" "$STATE/server.run" 8 ;;
+      *"$BIN server -c $CONF/server.json"*) stop_pid "$p" "$BIN" 4 ;;
+    esac
+  done < <(ps -eo pid=,args= 2>/dev/null)
   rm -f "$pf" "$cf"
 }
 
