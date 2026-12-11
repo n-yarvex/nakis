@@ -368,6 +368,9 @@ func LinkFromServer(s ServerConfig, host, sni string, port int) (ClientConfig, e
 	}
 	c.Server = net.JoinHostPort(host, strconv.Itoa(port))
 	c.TLS = s.TLS
+	if s.WS.Path != "" {
+		c.WS.Path = s.WS.Path
+	}
 	if !s.TLS {
 		return c, c.Tidy()
 	}

@@ -34,7 +34,7 @@
 #   NAKIS_KEEPALIVE=15s  NAKIS_CONGESTION=bbr  NAKIS_LOG_LEVEL=info|debug|warn|error
 #   NAKIS_DIAL_TIMEOUT NAKIS_HANDSHAKE_TIMEOUT NAKIS_IDLE_TIMEOUT NAKIS_SHUTDOWN_TIMEOUT
 #   NAKIS_HALF_CLOSE_TIMEOUT=2m  半关闭后另一个方向最多空闲多久（超过就收尾）
-#   NAKIS_UDP=true|false  是否承载 UDP（NUDP）   NAKIS_UDP_IDLE_TIMEOUT=5m
+#   NAKIS_UDP=true|false  是否承载 UDP（NUDP）   NAKIS_UDP_IDLE_TIMEOUT=5m  NAKIS_WS_PATH=/nakis  NAKIS_WS_HOST=
 #   NAKIS_SEND_PACK NAKIS_SEND_TAIL NAKIS_SEND_QUIET NAKIS_MERGE_PACK NAKIS_MAX_QUEUE
 # 其他：
 #   NAKIS_YES=1          不提问，全部用环境变量 / 当前值 / 默认值
@@ -114,6 +114,7 @@ validate() {
     level)  [ "$v" = debug ] || [ "$v" = info ] || [ "$v" = warn ] || [ "$v" = error ] ;;
     cc)     [[ "$v" =~ ^[a-z0-9_-]{1,15}$ ]] ;;
     host)   [[ "$v" =~ ^[A-Za-z0-9._:-]+$ ]] && [[ "$v" != *..* ]] ;;
+    path)   [[ "$v" == /* ]] && [[ "$v" != *..* ]] && [[ "$v" != *[[:space:]]* ]] ;;
     hosts)  local h; [ -n "$v" ] || return 1
             while IFS= read -r h; do validate host "$h" || return 1; done < <(tr ',' '\n' <<<"$v") ;;
     dns)    local d; while IFS= read -r d; do
@@ -133,7 +134,7 @@ validate() {
 KEYS=(HOSTS PORT PUBLIC_PORT BIND UUID NODE_NAME TLS_MODE CERT_SRC KEY_SRC SNI ECH ECH_PUBLIC
       DNS ALLOW_PRIVATE MAX_CONNS KEEPALIVE CONGESTION LOG_LEVEL
       DIAL_TIMEOUT HANDSHAKE_TIMEOUT IDLE_TIMEOUT SHUTDOWN_TIMEOUT HALF_CLOSE_TIMEOUT
-      UDP UDP_IDLE_TIMEOUT
+      UDP UDP_IDLE_TIMEOUT WS_PATH WS_HOST
       SEND_PACK SEND_TAIL SEND_QUIET MERGE_PACK MAX_QUEUE)
 
 set_defaults() {
@@ -141,7 +142,7 @@ set_defaults() {
   TLS_MODE=self; CERT_SRC=; KEY_SRC=; SNI=; ECH=0; ECH_PUBLIC=cloudflare-ech.com
   DNS=; ALLOW_PRIVATE=false; MAX_CONNS=4096; KEEPALIVE=15s; CONGESTION=; LOG_LEVEL=info
   DIAL_TIMEOUT=5s; HANDSHAKE_TIMEOUT=10s; IDLE_TIMEOUT=120s; SHUTDOWN_TIMEOUT=20s
-  HALF_CLOSE_TIMEOUT=120s; UDP=true; UDP_IDLE_TIMEOUT=300s
+  HALF_CLOSE_TIMEOUT=120s; UDP=true; UDP_IDLE_TIMEOUT=300s; WS_PATH=/nakis; WS_HOST=
   SEND_PACK=32768; SEND_TAIL=512; SEND_QUIET=4; MERGE_PACK=20480; MAX_QUEUE=4194304
 }
 
@@ -149,7 +150,7 @@ kind_of() {
   case "$1" in
     HOSTS) echo hosts ;; PORT|PUBLIC_PORT) echo port ;; BIND) echo bind ;; UUID) echo uuid ;;
     NODE_NAME) echo name ;; TLS_MODE) echo tls ;; CERT_SRC|KEY_SRC) echo file ;; SNI|ECH_PUBLIC) echo host ;;
-    ECH) echo bit ;; DNS) echo dns ;; ALLOW_PRIVATE|UDP) echo bool ;; MAX_CONNS) echo int:1:1048576 ;;
+    ECH) echo bit ;; WS_PATH) echo path ;; WS_HOST) echo host ;; DNS) echo dns ;; ALLOW_PRIVATE|UDP) echo bool ;; MAX_CONNS) echo int:1:1048576 ;;
     KEEPALIVE|DIAL_TIMEOUT|HANDSHAKE_TIMEOUT|IDLE_TIMEOUT|SHUTDOWN_TIMEOUT|HALF_CLOSE_TIMEOUT|UDP_IDLE_TIMEOUT) echo dur ;;
     CONGESTION) echo cc ;; LOG_LEVEL) echo level ;;
     SEND_PACK) echo int:1024:65533 ;; SEND_TAIL) echo int:0:65532 ;; SEND_QUIET) echo int:0:64 ;;
@@ -499,6 +500,7 @@ render_server_json() {
     echo "{"
     echo "  \"listen\": \"$listen\","
     echo "  \"uuid\": \"$UUID\","
+    echo "  \"ws\": {\"path\": \"$WS_PATH\"${WS_HOST:+,\"host\":\"$WS_HOST\"}},",
     echo "  \"dns\": [$dns],"
     echo "  \"allow_private\": $ALLOW_PRIVATE,"
     echo "  \"max_conns\": $MAX_CONNS,"
@@ -532,30 +534,38 @@ render_server_json() {
 # ---------------------------------------------------------------- 链接 ----
 
 link_for_host() {
-  local h=$1 sni=$SNI name=$NODE_NAME args=()
+  local h=$1 sni=$SNI name=$NODE_NAME args=() mode=$2
   local pubport=${PUBLIC_PORT:-$PORT}
   [ -n "$sni" ] || { [[ "$h" =~ ^[0-9.]+$ ]] || [[ "$h" == *:* ]] || sni=$h; }
   if [ -z "$sni" ] && [ "$ECH" = 1 ]; then sni=$ECH_PUBLIC; fi
   [ -n "$sni" ] && args+=(-sni "$sni")
   [ "$TLS_MODE" = own ] && args+=(-nopin)
-  if [ "$(wc -w <<<"${HOSTS//,/ }")" -gt 1 ]; then name="$NODE_NAME $h"; fi
+  case "$mode" in
+    ws) args+=(-transport ws -ws-path "$WS_PATH"); [ -n "$WS_HOST" ] && args+=(-ws-host "$WS_HOST") ;;
+    enc) args+=(-transport nudp -security enc) ;;
+    *) args+=(-transport "$mode") ;;
+  esac
+  if [ "$(wc -w <<<"${HOSTS//,/ }")" -gt 1 ]; then name="$NODE_NAME $h $mode"; else name="$NODE_NAME $mode"; fi
   "$BIN" link -s "$CONF/server.json" -host "$h" -port "$pubport" ${args[@]+"${args[@]}"} -name "$name"
 }
 
 build_links() {
   [ -f "$CONF/server.json" ] || die "还没有配置，请先运行：nakisctl install"
-  local h out=
+  local h out= modes=(tcp ws)
+  [ "$TLS_MODE" != plain ] && modes+=(nudp)
+  modes+=(enc)
   : >"$CONF/links.txt.new"
   while IFS= read -r h; do
     [ -n "$h" ] || continue
-    out=$(link_for_host "$h") || die "生成链接失败（地址 $h）：$out"
-    echo "$out" >>"$CONF/links.txt.new"
+    for mode in "${modes[@]}"; do
+      out=$(link_for_host "$h" "$mode") || die "生成链接失败（地址 $h，模式 $mode）：$out"
+      echo "$out" >>"$CONF/links.txt.new"
+    done
   done < <(tr ',' '\n' <<<"$HOSTS")
   mv -f "$CONF/links.txt.new" "$CONF/links.txt"
   base64 <"$CONF/links.txt" | tr -d '\n' >"$CONF/sub.txt"
   chmod 600 "$CONF/links.txt" "$CONF/sub.txt"
 }
-
 show_links() {
   load_settings
   build_links
@@ -1131,6 +1141,8 @@ wizard() {
   prompt HALF_CLOSE_TIMEOUT "半关闭（一端已发完）后，另一个方向最多空闲多久就收尾" "" adv
   prompt UDP "是否承载 UDP（语音通话 / QUIC / 游戏等，走 NUDP；false = 只跑 TCP）" "" adv
   prompt UDP_IDLE_TIMEOUT "UDP 关联多久没有任何数据就回收" "" adv
+  prompt WS_PATH "WebSocket 路径（默认 /nakis）" "" adv
+  prompt WS_HOST "WebSocket Host 头（留空 = 用连接地址）" opt adv
   prompt SEND_PACK "下行合包上限（字节）" "" adv
   prompt SEND_TAIL "合包尾部残余（字节）" "" adv
   prompt SEND_QUIET "合包安静延长轮数" "" adv

@@ -212,6 +212,10 @@ func runLink(args []string) {
 	nopin := fs.Bool("nopin", false, "leave the certificate pin out (for CA-signed certificates that get renewed)")
 	port := fs.Int("port", 0, "public port when it differs from the listen port (with -s)")
 	name := fs.String("name", "", "node name shown in the client")
+	transport := fs.String("transport", "", "transport for the link: tcp, ws or nudp")
+	security := fs.String("security", "", "security for nudp: tls or enc")
+	wsPath := fs.String("ws-path", "", "WebSocket path for a ws link")
+	wsHost := fs.String("ws-host", "", "WebSocket Host header for a ws link")
 	dec := fs.String("d", "", "link to decode")
 	_ = fs.Parse(args)
 	fail := func(err error) {
@@ -241,11 +245,14 @@ func runLink(args []string) {
 		if err != nil {
 			fail(err)
 		}
+		if err := tuneLink(&cc, *transport, *security, *wsPath, *wsHost); err != nil {
+			fail(err)
+		}
 		if *nopin {
 			cc.TLSPins = nil
-			if err := cc.Tidy(); err != nil {
-				fail(err)
-			}
+		}
+		if err := cc.Tidy(); err != nil {
+			fail(err)
 		}
 		out, err := FormatLink(cc, *name)
 		if err != nil {
@@ -257,6 +264,9 @@ func runLink(args []string) {
 		if err != nil {
 			fail(err)
 		}
+		if err := tuneLink(&cc, *transport, *security, *wsPath, *wsHost); err != nil {
+			fail(err)
+		}
 		out, err := FormatLink(cc, *name)
 		if err != nil {
 			fail(err)
@@ -265,6 +275,34 @@ func runLink(args []string) {
 	default:
 		fail(errors.New("give one of -c, -s or -d"))
 	}
+}
+
+func tuneLink(cc *ClientConfig, transport, security, wsPath, wsHost string) error {
+	transport = strings.ToLower(strings.TrimSpace(transport))
+	security = strings.ToLower(strings.TrimSpace(security))
+	if security == SecEnc && transport == "" {
+		transport = TransNUDP
+	}
+	if transport != "" {
+		cc.Transport = transport
+	}
+	if security != "" {
+		cc.Security = security
+	}
+	if wsPath != "" {
+		cc.WS.Path = wsPath
+	}
+	if wsHost != "" {
+		cc.WS.Host = wsHost
+	}
+	if cc.Security == SecEnc {
+		cc.Transport = TransNUDP
+		cc.TLS = false
+		cc.TLSPins = nil
+		cc.SNI = ""
+		cc.ECHConfig = ""
+	}
+	return nil
 }
 
 func printClientJSON(n Node) {
