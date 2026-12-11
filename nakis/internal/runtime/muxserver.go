@@ -89,9 +89,12 @@ func (l *Lair) serveMuxTCP(ctx context.Context, st *mux.Stream, a udpAddr) {
 		done <- struct{}{}
 	}()
 
-	select {
-	case <-done:
-	case <-time.After(l.cfg.HalfCloseTimeout.D()):
+	for i := 0; i < 2; i++ {
+		select {
+		case <-done:
+		case <-time.After(l.cfg.HalfCloseTimeout.D()):
+			i = 2
+		}
 	}
 	_ = up.Close()
 	_ = st.Close()
