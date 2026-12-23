@@ -1,6 +1,6 @@
 # Nakis 🍓
 
-> **小窝在这里 →** [Telegram](https://t.me/nakis_proxy)
+> **小窝在这里 →** [Telegram](https://t.me/nakiswin)
 
 ---
 
